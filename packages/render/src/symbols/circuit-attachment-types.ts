@@ -22,7 +22,9 @@ export const ATTACHMENT_PIN_MARKER_RADIUS_MM = 0.8;
 export const ATTACHMENT_LEGACY_HALO_MM = 0.8;
 /** Default bounded search limits (deterministic, never wall-clock based). */
 export const ATTACHMENT_DEFAULT_CANDIDATE_BUDGET = 32;
+export const ATTACHMENT_DEFAULT_ATTEMPT_BUDGET = 2048;
 export const ATTACHMENT_DEFAULT_SEARCH_BUDGET = 4096;
+export const ATTACHMENT_DEFAULT_VALIDATION_BUDGET = 1_000_000;
 
 export type AttachmentSide = "WEST" | "EAST" | "NORTH" | "SOUTH";
 
@@ -162,6 +164,8 @@ export interface NodeAttachmentPlan {
   readonly metrics: {
     readonly candidatesExplored: number;
     readonly backtracks: number;
+    readonly candidateAttempts: number;
+    readonly validationOps: number;
   };
 }
 

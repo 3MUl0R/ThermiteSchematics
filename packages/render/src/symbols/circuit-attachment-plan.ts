@@ -18,6 +18,7 @@ import {
   type AttachmentPoint,
   type AttachmentSegment,
   type AttachmentSide,
+  type NodeAttachmentPlan,
 } from "./circuit-attachment-types.js";
 import {
   conversionQualifierSpan,
@@ -245,11 +246,19 @@ export function isRoutableContactRow(row: AttachmentRowLike): boolean {
   return row.f.kind === "contact" && row.f.terminals.length === 2;
 }
 
+export function planCoversRow(
+  plan: NodeAttachmentPlan,
+  rowIndex: number,
+): boolean {
+  return plan.routes.some((r) => r.demand.rowIndex === rowIndex);
+}
+
 /** Collect every painted attachment end in exact authored row/end paint order. */
 export function collectAttachmentDemands(
   input: AttachmentCollectionInput,
 ): AttachmentDemand[] {
   const { node, centers, vertical, oneSided, netIdByTerminal, weights } = input;
+  const hasContactRow = node.rows.some(isRoutableContactRow);
   const demands: AttachmentDemand[] = [];
   let paintOrder = 0;
   for (const [rowIndex, row] of node.rows.entries()) {
@@ -276,7 +285,7 @@ export function collectAttachmentDemands(
               1,
             ],
           ];
-    const routable = isRoutableContactRow(row);
+    const routable = hasContactRow;
     for (const [terminal, endIndex] of ends) {
       const targetSide = attachmentSideForEnd(vertical, endIndex);
       const pin = resolveAttachmentPin(node.pins, terminal, targetSide);
@@ -478,8 +487,34 @@ function nonContactLeadObstacles(
           ATTACHMENT_LEGACY_HALO_MM / 2,
         ),
         clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
-        allowedOriginKey: demand.originKey,
       });
+  }
+  return obstacles;
+}
+
+function unroutedRowOriginObstacles(
+  input: AttachmentCollectionInput,
+): AttachmentObstacle[] {
+  const { node, oneSided } = input;
+  const obstacles: AttachmentObstacle[] = [];
+  for (const [rowIndex, row] of node.rows.entries()) {
+    if (!(oneSided(row.f, row.mark) && row.f.kind !== "bus")) continue;
+    for (const [ti, terminal] of row.f.terminals.entries()) {
+      const pin = node.pins.find((p) => sameTerminal(p.terminal, terminal));
+      if (!pin) continue;
+      obstacles.push({
+        id: `unrouted-origin:r${rowIndex}:t${ti}`,
+        kind: "non-contact-lead",
+        box: {
+          left: pin.x - 0.4,
+          right: pin.x + 0.4,
+          top: pin.y - 0.4,
+          bottom: pin.y + 0.4,
+        },
+        halfStrokeMm: 0,
+        clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
+      });
+    }
   }
   return obstacles;
 }
@@ -571,6 +606,7 @@ export function collectAttachmentObstacles(
     }),
     ...interfaceObstacles(node, centers, vertical),
     ...nonContactLeadObstacles(node, resolvedDemands),
+    ...unroutedRowOriginObstacles(input),
     ...ownerMiscObstacles(input),
   ];
   for (const [rowIndex, row] of node.rows.entries()) {

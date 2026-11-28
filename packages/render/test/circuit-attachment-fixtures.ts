@@ -21,6 +21,7 @@ export interface RelayFixtureOptions {
   readonly selectedConductors?: readonly string[];
   readonly jumpers?: readonly (readonly [string, string])[];
   readonly includeCoil?: boolean;
+  readonly coilTerminals?: readonly [string, string];
   readonly flow: "left-to-right" | "top-to-bottom";
   readonly layout?: "compact" | "standard";
   readonly page?: {
@@ -46,9 +47,10 @@ function buildTypes(options: RelayFixtureOptions) {
     keys.add(row.terminals[0]);
     keys.add(row.terminals[1]);
   }
+  const coilTerms = options.coilTerminals ?? (["A1", "A2"] as const);
   if (options.includeCoil) {
-    keys.add("A1");
-    keys.add("A2");
+    keys.add(coilTerms[0]);
+    keys.add(coilTerms[1]);
   }
   const terminals = Object.fromEntries(
     [...keys].map((k) => [k, { connection_policy: "shared" }]),
@@ -60,7 +62,7 @@ function buildTypes(options: RelayFixtureOptions) {
     ]),
   );
   if (options.includeCoil)
-    functions.coil = { kind: "coil", terminals: ["A1", "A2"] };
+    functions.coil = { kind: "coil", terminals: [...coilTerms] };
   return {
     types: [
       {

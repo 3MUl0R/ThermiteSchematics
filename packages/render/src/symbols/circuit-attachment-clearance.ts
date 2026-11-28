@@ -23,7 +23,7 @@ import {
   segmentBoundingBox,
   segmentLength,
   segmentToBoxDistance,
-  segmentToSegmentDistance,
+  sweptOrthogonalSegmentBox,
   toUV,
 } from "./circuit-attachment-geometry.js";
 
@@ -37,6 +37,39 @@ export interface SegmentOccurrence {
   readonly segment: AttachmentSegment;
   readonly segIndex: number;
   readonly halfStrokeMm: number;
+  readonly sweptBox: AttachmentBox;
+}
+
+export interface PreparedObstacle {
+  readonly obstacle: AttachmentObstacle;
+  readonly padMm: number;
+  readonly expandedBox: AttachmentBox;
+}
+
+export function prepareObstacles(
+  obstacles: readonly AttachmentObstacle[],
+): PreparedObstacle[] {
+  const out: PreparedObstacle[] = [];
+  for (const obstacle of obstacles) {
+    const padMm = obstacle.halfStrokeMm + obstacle.clearanceMm;
+    const base = obstacle.box
+      ? obstacle.box
+      : obstacle.segment
+        ? segmentBoundingBox(obstacle.segment, 0)
+        : undefined;
+    if (!base) continue;
+    out.push({
+      obstacle,
+      padMm,
+      expandedBox: {
+        left: base.left - padMm,
+        right: base.right + padMm,
+        top: base.top - padMm,
+        bottom: base.bottom + padMm,
+      },
+    });
+  }
+  return out;
 }
 
 export interface CrossingPlanResult {
@@ -102,13 +135,14 @@ function isOwnPinEnclosureEntry(
   return isHorizontalSegment(seg) !== isHorizontalSegment(obstacleSeg);
 }
 
-/** Check whether a candidate segment clears one fixed obstacle with exact apertures. */
+/** Check whether a candidate segment's swept miter polygon clears one fixed obstacle. */
 export function segmentClearsObstacle(
   seg: AttachmentSegment,
   halfStrokeMm: number,
   obstacle: AttachmentObstacle,
   demand: AttachmentDemand,
   vertical: boolean,
+  sweptBox?: AttachmentBox,
 ): boolean {
   if (
     obstacle.kind === "pin-marker" &&
@@ -123,24 +157,63 @@ export function segmentClearsObstacle(
   )
     return true;
   if (
-    obstacle.kind === "non-contact-lead" &&
-    obstacle.allowedOriginKey === demand.originKey
-  )
-    return true;
-  if (
     obstacle.kind === "mark" &&
     obstacle.segment &&
     obstacle.allowedDemandIds?.includes(demand.id) &&
     isOwnTipLandingSegment(seg, demand, obstacle.segment, vertical)
   )
     return true;
-  const requiredGap =
-    halfStrokeMm + obstacle.halfStrokeMm + obstacle.clearanceMm - TOL;
-  if (obstacle.box)
-    return segmentToBoxDistance(seg, obstacle.box) >= requiredGap;
+  const box =
+    sweptBox ?? sweptOrthogonalSegmentBox(seg, halfStrokeMm, false, false);
+  const requiredGap = obstacle.halfStrokeMm + obstacle.clearanceMm - TOL;
+  if (obstacle.box) return boxToBoxDistance(box, obstacle.box) >= requiredGap;
   if (obstacle.segment)
-    return segmentToSegmentDistance(seg, obstacle.segment) >= requiredGap;
+    return segmentToBoxDistance(obstacle.segment, box) >= requiredGap;
   return true;
+}
+
+function boxesOverlap(a: AttachmentBox, b: AttachmentBox): boolean {
+  return (
+    a.left <= b.right + TOL &&
+    a.right >= b.left - TOL &&
+    a.top <= b.bottom + TOL &&
+    a.bottom >= b.top - TOL
+  );
+}
+
+export function routeClearsPreparedObstacles(
+  points: readonly AttachmentPoint[],
+  halfStrokeMm: number,
+  prepared: readonly PreparedObstacle[],
+  demand: AttachmentDemand,
+  vertical: boolean,
+): string | undefined {
+  const segs = polylineSegments(points);
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (!seg) continue;
+    const box = sweptOrthogonalSegmentBox(
+      seg,
+      halfStrokeMm,
+      i > 0,
+      i < segs.length - 1,
+    );
+    for (const p of prepared) {
+      if (!boxesOverlap(box, p.expandedBox)) continue;
+      if (
+        !segmentClearsObstacle(
+          seg,
+          halfStrokeMm,
+          p.obstacle,
+          demand,
+          vertical,
+          box,
+        )
+      )
+        return `${demand.id} violates clearance against ${p.obstacle.id} (${p.obstacle.kind})`;
+    }
+  }
+  return undefined;
 }
 
 export function routeClearsObstacles(
@@ -150,30 +223,42 @@ export function routeClearsObstacles(
   demand: AttachmentDemand,
   vertical: boolean,
 ): string | undefined {
-  for (const seg of polylineSegments(points))
-    for (const obstacle of obstacles)
-      if (!segmentClearsObstacle(seg, halfStrokeMm, obstacle, demand, vertical))
-        return `${demand.id} violates clearance against ${obstacle.id} (${obstacle.kind})`;
-  return undefined;
+  return routeClearsPreparedObstacles(
+    points,
+    halfStrokeMm,
+    prepareObstacles(obstacles),
+    demand,
+    vertical,
+  );
 }
 
-function collectOccurrences(
+export function buildRouteOccurrences(
   routes: readonly PlannedDemandRoute[],
-  legacyHalo: boolean,
+  legacyHalo = false,
 ): SegmentOccurrence[] {
   const list: SegmentOccurrence[] = [];
   for (const route of routes) {
     const halfStrokeMm = legacyHalo
       ? Math.max(route.demand.reservedStrokeMm, ATTACHMENT_LEGACY_HALO_MM) / 2
       : route.demand.reservedStrokeMm / 2;
-    for (const [segIndex, segment] of polylineSegments(route.points).entries())
+    const segs = polylineSegments(route.points);
+    for (let segIndex = 0; segIndex < segs.length; segIndex++) {
+      const segment = segs[segIndex];
+      if (!segment) continue;
       list.push({
         route,
         demand: route.demand,
         segment,
         segIndex,
         halfStrokeMm,
+        sweptBox: sweptOrthogonalSegmentBox(
+          segment,
+          halfStrokeMm,
+          segIndex > 0,
+          segIndex < segs.length - 1,
+        ),
       });
+    }
   }
   return list;
 }
@@ -284,8 +369,10 @@ function knockoutClearsEnvironment(
       isHorizontalSegment(occ.segment) !== overHoriz &&
       pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) <= 0.002;
     if (isOverCollinear || isUnderCollinear) continue;
-    const minGap = occ.halfStrokeMm + KNOCKOUT_CLEARANCE_MM - TOL;
-    if (segmentToBoxDistance(occ.segment, knockoutBox) < minGap)
+    if (
+      boxToBoxDistance(occ.sweptBox, knockoutBox) <
+      KNOCKOUT_CLEARANCE_MM - TOL
+    )
       return `Crossing knockout at (${pt.x},${pt.y}) clips ${occ.demand.id}`;
   }
   for (const obs of obstacles) {
@@ -313,13 +400,15 @@ function resolvePairCrossing(
   seen: Map<string, AttachmentCrossing>,
   violations: string[],
 ): void {
-  const requiredGap =
-    a.halfStrokeMm + b.halfStrokeMm + ATTACHMENT_EFFECTIVE_GAP_MM - TOL;
-  if (segmentToSegmentDistance(a.segment, b.segment) >= requiredGap) return;
+  if (
+    boxToBoxDistance(a.sweptBox, b.sweptBox) >=
+    ATTACHMENT_EFFECTIVE_GAP_MM - TOL
+  )
+    return;
   const pt = perpendicularInteriorIntersection(a.segment, b.segment);
   if (!pt) {
     violations.push(
-      `Non-orthogonal or parallel clearance violation between ${a.demand.id} and ${b.demand.id}`,
+      `Swept-stroke clearance violation between ${a.demand.id} and ${b.demand.id}`,
     );
     return;
   }
@@ -377,7 +466,7 @@ export function planAttachmentCrossings(
   routes: readonly PlannedDemandRoute[],
   obstacles: readonly AttachmentObstacle[],
 ): CrossingPlanResult {
-  const occurrences = collectOccurrences(routes, false);
+  const occurrences = buildRouteOccurrences(routes, false);
   const vertices = treeVerticesByOrigin(routes);
   const seen = new Map<string, AttachmentCrossing>();
   const violations: string[] = [];
@@ -415,6 +504,85 @@ export function planAttachmentCrossings(
     }
   }
   return { ok: violations.length === 0, crossings, violations };
+}
+
+function knockoutsClearEachOther(
+  added: readonly AttachmentCrossing[],
+  placedCrossings: readonly AttachmentCrossing[],
+): boolean {
+  for (let i = 0; i < added.length; i++) {
+    const a = added[i];
+    if (!a) continue;
+    for (const prev of placedCrossings)
+      if (
+        boxToBoxDistance(a.knockoutBox, prev.knockoutBox) <
+        KNOCKOUT_CLEARANCE_MM - TOL
+      )
+        return false;
+    for (let j = i + 1; j < added.length; j++) {
+      const b = added[j];
+      if (
+        b &&
+        boxToBoxDistance(a.knockoutBox, b.knockoutBox) <
+          KNOCKOUT_CLEARANCE_MM - TOL
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+/** Incrementally validate new crossings when adding one complete origin group during search. */
+export function validateIncrementalOriginCrossings(params: {
+  readonly candOccs: readonly SegmentOccurrence[];
+  readonly candOriginKey: string;
+  readonly candVertices: readonly AttachmentPoint[];
+  readonly placedOccs: readonly SegmentOccurrence[];
+  readonly placedVertices: ReadonlyMap<string, readonly AttachmentPoint[]>;
+  readonly placedCrossings: readonly AttachmentCrossing[];
+  readonly obstacles: readonly AttachmentObstacle[];
+  readonly budget: { ops: number; readonly limit: number; hit: boolean };
+}): readonly AttachmentCrossing[] | undefined {
+  const {
+    candOccs,
+    candOriginKey,
+    candVertices,
+    placedOccs,
+    placedVertices,
+    placedCrossings,
+    obstacles,
+    budget,
+  } = params;
+  for (const existing of placedCrossings) {
+    for (const occ of candOccs) {
+      if (++budget.ops > budget.limit) {
+        budget.hit = true;
+        return undefined;
+      }
+      if (
+        boxToBoxDistance(occ.sweptBox, existing.knockoutBox) <
+        KNOCKOUT_CLEARANCE_MM - TOL
+      )
+        return undefined;
+    }
+  }
+  const allOccs = [...placedOccs, ...candOccs];
+  const allVerts = new Map(placedVertices);
+  allVerts.set(candOriginKey, candVertices);
+  const seen = new Map<string, AttachmentCrossing>();
+  const violations: string[] = [];
+  for (const a of candOccs) {
+    for (const b of placedOccs) {
+      if (++budget.ops > budget.limit) {
+        budget.hit = true;
+        return undefined;
+      }
+      resolvePairCrossing(a, b, allOccs, allVerts, obstacles, seen, violations);
+      if (violations.length) return undefined;
+    }
+  }
+  const added = [...seen.values()];
+  return knockoutsClearEachOther(added, placedCrossings) ? added : undefined;
 }
 
 function validateRouteBoundsAndShape(
@@ -457,20 +625,33 @@ function validateRouteBoundsAndShape(
 }
 
 function validateLegacySameOriginHalos(
-  routes: readonly PlannedDemandRoute[],
+  demands: readonly AttachmentDemand[],
   violations: string[],
 ): void {
   const counts = new Map<string, number>();
-  for (const route of routes)
-    counts.set(
-      route.demand.originKey,
-      (counts.get(route.demand.originKey) ?? 0) + 1,
-    );
+  for (const demand of demands)
+    counts.set(demand.originKey, (counts.get(demand.originKey) ?? 0) + 1);
   for (const [originKey, count] of counts)
     if (count > 1)
       violations.push(
         `Legacy full-route halos risk notching shared physical common ${originKey}`,
       );
+}
+
+function validateSharedOriginCoverage(
+  demands: readonly AttachmentDemand[],
+  routes: readonly PlannedDemandRoute[],
+  violations: string[],
+): void {
+  const unroutedOrigins = new Set(
+    demands.filter((d) => !d.routable).map((d) => d.originKey),
+  );
+  for (const route of routes) {
+    if (unroutedOrigins.has(route.demand.originKey))
+      violations.push(
+        `${route.demand.id}: shares physical origin ${route.demand.originKey} with an unrouted attachment`,
+      );
+  }
 }
 
 /** Independent end-to-end validator for rounded attachment plans and legacy safety. */
@@ -487,6 +668,8 @@ export function validateAttachmentPlan(params: {
   const routable = demands.filter((d) => d.routable);
   if (routes.length !== routable.length)
     violations.push(`Expected ${routable.length} routes, got ${routes.length}`);
+  validateSharedOriginCoverage(demands, routes, violations);
+  const prepared = prepareObstacles(obstacles);
   const seenIds = new Set<string>();
   for (const route of routes) {
     if (seenIds.has(route.demand.id))
@@ -496,27 +679,28 @@ export function validateAttachmentPlan(params: {
     const halfStroke = legacyMode
       ? Math.max(route.demand.reservedStrokeMm, ATTACHMENT_LEGACY_HALO_MM) / 2
       : route.demand.reservedStrokeMm / 2;
-    const obsErr = routeClearsObstacles(
+    const obsErr = routeClearsPreparedObstacles(
       route.points,
       halfStroke,
-      obstacles,
+      prepared,
       route.demand,
       vertical,
     );
     if (obsErr) violations.push(obsErr);
   }
   if (legacyMode) {
-    validateLegacySameOriginHalos(routes, violations);
-    const occs = collectOccurrences(routes, true);
+    validateLegacySameOriginHalos(demands, violations);
+    const occs = buildRouteOccurrences(routes, true);
     for (let i = 0; i < occs.length; i++) {
       const a = occs[i];
       if (!a) continue;
       for (let j = i + 1; j < occs.length; j++) {
         const b = occs[j];
         if (!b || a.demand.originKey === b.demand.originKey) continue;
-        const need =
-          a.halfStrokeMm + b.halfStrokeMm + ATTACHMENT_EFFECTIVE_GAP_MM - TOL;
-        if (segmentToSegmentDistance(a.segment, b.segment) < need)
+        if (
+          boxToBoxDistance(a.sweptBox, b.sweptBox) <
+          ATTACHMENT_EFFECTIVE_GAP_MM - TOL
+        )
           violations.push(
             `Legacy separation violation between ${a.demand.id} and ${b.demand.id}`,
           );

@@ -121,13 +121,41 @@ describe("circuit-attachment-plan geometry extraction", () => {
       reserveWorstCaseStroke: true,
     });
     expect(demands).toHaveLength(6);
-    expect(demands.filter((d) => d.routable)).toHaveLength(4);
-    expect(demands.filter((d) => !d.routable)).toHaveLength(2);
+    expect(demands.filter((d) => d.routable)).toHaveLength(6);
+    expect(demands.filter((d) => !d.routable)).toHaveLength(0);
     expect(demands[0]?.netId).toBe("net-11");
     expect(demands[2]?.netId).toBe("net-11");
     expect(demands[0]?.originKey).toBe(demands[2]?.originKey);
     expect(demands[1]?.netId).not.toBe(demands[3]?.netId);
     expect(demands[0]?.reservedStrokeMm).toBe(0.55);
+
+    // Non-contact-only owner keeps legacy non-routable demands and reserves them as obstacles.
+    const coilOnlyNode = { ...node, rows: node.rows.slice(2) };
+    const coilDemands = collectAttachmentDemands({
+      node: coilOnlyNode,
+      centers: centers.slice(2),
+      vertical: true,
+      oneSided: () => false,
+      pinLabel,
+    });
+    expect(coilDemands).toHaveLength(2);
+    expect(coilDemands.every((d) => !d.routable)).toBe(true);
+    const coilObstacles = collectAttachmentObstacles(
+      {
+        node: coilOnlyNode,
+        centers: centers.slice(2),
+        vertical: true,
+        oneSided: () => false,
+        pinLabel,
+      },
+      coilDemands,
+    );
+    expect(coilObstacles.some((o) => o.kind === "non-contact-lead")).toBe(true);
+    expect(
+      coilObstacles
+        .filter((o) => o.kind === "non-contact-lead")
+        .every((o) => o.allowedOriginKey === undefined),
+    ).toBe(true);
   });
 
   it("reserves both NORTH baselines when pre-layout outside count is present", () => {
@@ -149,7 +177,6 @@ describe("circuit-attachment-plan geometry extraction", () => {
       includeBothNorthBaselines: true,
     });
     expect(obstacles.some((o) => o.kind === "mark")).toBe(true);
-    expect(obstacles.some((o) => o.kind === "non-contact-lead")).toBe(true);
     expect(obstacles.some((o) => o.kind === "pin-marker")).toBe(true);
     expect(obstacles.some((o) => o.kind === "terminal-label")).toBe(true);
   });

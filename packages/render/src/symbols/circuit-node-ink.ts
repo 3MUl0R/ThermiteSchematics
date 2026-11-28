@@ -1,7 +1,7 @@
 import {
   attachmentSideForEnd,
   attachmentTarget,
-  isRoutableContactRow,
+  planCoversRow,
 } from "./circuit-attachment-plan.js";
 import type { NodeAttachmentPlan } from "./circuit-attachment-types.js";
 import {
@@ -173,7 +173,7 @@ export function nodeCaptionSegments(
     ownerSegments.push(...attachmentPlan.captionSegments);
   }
   for (const [i, row] of node.rows.entries()) {
-    if (usePlan && isRoutableContactRow(row)) continue;
+    if (usePlan && attachmentPlan && planCoversRow(attachmentPlan, i)) continue;
     const c = centers[i];
     if (!c) throw Error("Missing caption owner center");
     const segments = attachmentSegments(node, row, c, vertical);

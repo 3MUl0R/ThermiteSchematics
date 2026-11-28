@@ -1,12 +1,16 @@
 import type {
   AttachmentBox,
   AttachmentDemand,
-  AttachmentObstacle,
   AttachmentPoint,
   PlannedDemandRoute,
 } from "./circuit-attachment-types.js";
 import type { AttachmentBands } from "./circuit-attachment-bands.js";
-import { routeClearsObstacles } from "./circuit-attachment-clearance.js";
+import {
+  buildRouteOccurrences,
+  routeClearsPreparedObstacles,
+  type PreparedObstacle,
+  type SegmentOccurrence,
+} from "./circuit-attachment-clearance.js";
 import {
   canonicalizeOrthogonalPath,
   fromUV,
@@ -27,6 +31,8 @@ export interface OriginGroup {
 export interface CandidateTree {
   readonly originKey: string;
   readonly routes: readonly PlannedDemandRoute[];
+  readonly occurrences: readonly SegmentOccurrence[];
+  readonly vertices: readonly AttachmentPoint[];
   readonly bends: number;
   readonly length: number;
   readonly tieKey: string;
@@ -34,10 +40,12 @@ export interface CandidateTree {
 
 export interface CandidateContext {
   readonly bands: AttachmentBands;
-  readonly obstacles: readonly AttachmentObstacle[];
+  readonly preparedObstacles: readonly PreparedObstacle[];
   readonly bounds: AttachmentBox;
   readonly vertical: boolean;
   readonly budget: number;
+  readonly attemptBudget: number;
+  readonly attempts: { count: number; total: number; limitHit: boolean };
 }
 
 function uvPathToPoints(
@@ -64,17 +72,26 @@ function insideBounds(
   return true;
 }
 
+function attemptBudgetExhausted(ctx: CandidateContext): boolean {
+  if (ctx.attempts.count < ctx.attemptBudget) return false;
+  ctx.attempts.limitHit = true;
+  return true;
+}
+
 function makeValidRoute(
   demand: AttachmentDemand,
   uvs: readonly UVPoint[],
   ctx: CandidateContext,
 ): PlannedDemandRoute | undefined {
+  if (attemptBudgetExhausted(ctx)) return undefined;
+  ctx.attempts.count++;
+  ctx.attempts.total++;
   const points = uvPathToPoints(uvs, ctx.vertical);
   if (points.length < 2 || !insideBounds(points, ctx.bounds)) return undefined;
-  const err = routeClearsObstacles(
+  const err = routeClearsPreparedObstacles(
     points,
     demand.reservedStrokeMm / 2,
-    ctx.obstacles,
+    ctx.preparedObstacles,
     demand,
     ctx.vertical,
   );
@@ -87,9 +104,11 @@ function buildCandidateTree(
   routes: readonly PlannedDemandRoute[],
 ): CandidateTree {
   const segSet = new Map<string, number>();
+  const vertices: AttachmentPoint[] = [];
   let bends = 0;
   for (const r of routes) {
     bends += Math.max(0, r.points.length - 2);
+    for (const pt of r.points) vertices.push(pt);
     for (const seg of polylineSegments(r.points)) {
       const key = `${seg[0].x},${seg[0].y}->${seg[1].x},${seg[1].y}`;
       if (!segSet.has(key)) segSet.set(key, segmentLength(seg));
@@ -103,6 +122,8 @@ function buildCandidateTree(
   return {
     originKey,
     routes,
+    occurrences: buildRouteOccurrences(routes, false),
+    vertices,
     bends,
     length: Math.round(length * 1000) / 1000,
     tieKey,
@@ -173,7 +194,7 @@ function addSameFaceDirectCandidates(
   out: Map<string, CandidateTree>,
 ): void {
   for (const vTrack of ownVs) {
-    if (out.size >= ctx.budget) break;
+    if (out.size >= ctx.budget || attemptBudgetExhausted(ctx)) break;
     const routes: PlannedDemandRoute[] = [...straight];
     let ok = true;
     for (const d of bent) {
@@ -210,6 +231,7 @@ function findDetourRoute(
     for (const uOut of uOuts) {
       for (const uBack of uBacks) {
         for (const vRet of ownVs) {
+          if (attemptBudgetExhausted(ctx)) return undefined;
           const r = makeValidRoute(
             demand,
             [
@@ -247,7 +269,7 @@ function addSameFaceDetourCandidates(
   const uOuts = sortedUChannels(ctx.bands, o.u, [o.u]).slice(0, 6);
   const stubVs = ownVs.slice(0, 6);
   for (const vOpp of oppVs) {
-    if (out.size >= ctx.budget) break;
+    if (out.size >= ctx.budget || attemptBudgetExhausted(ctx)) break;
     const routes: PlannedDemandRoute[] = [...straight];
     let ok = true;
     for (const d of bent) {
@@ -309,71 +331,151 @@ function buildCrossFaceTree(
   return buildCandidateTree(originKey, routes);
 }
 
+function filterViableCrossVs(
+  crossFace: readonly AttachmentDemand[],
+  ownVs: readonly number[],
+  oppVs: readonly number[],
+  ctx: CandidateContext,
+): { own: number[]; opp: number[] } {
+  const first = crossFace[0];
+  if (!first) return { own: [], opp: [] };
+  const o = toUV(first.origin, ctx.vertical);
+  const own = ownVs.filter((vOwn) =>
+    Boolean(makeValidRoute(first, [o, { u: o.u, v: vOwn }], ctx)),
+  );
+  const opp = oppVs.filter((vOpp) =>
+    crossFace.every((d) => {
+      const t = toUV(d.target, ctx.vertical);
+      return Boolean(makeValidRoute(d, [{ u: t.u, v: vOpp }, t], ctx));
+    }),
+  );
+  return { own, opp };
+}
+
+function runCrossFacePass(params: {
+  readonly originKey: string;
+  readonly straight: readonly PlannedDemandRoute[];
+  readonly sameFaceBent: readonly AttachmentDemand[];
+  readonly crossFace: readonly AttachmentDemand[];
+  readonly primaryVs: readonly number[];
+  readonly secondaryVs: readonly number[];
+  readonly uChannels: readonly number[];
+  readonly primaryIsOpp: boolean;
+  readonly maxOut: number;
+  readonly passLimit: number;
+  readonly ctx: CandidateContext;
+  readonly out: Map<string, CandidateTree>;
+}): void {
+  const {
+    originKey,
+    straight,
+    sameFaceBent,
+    crossFace,
+    primaryVs,
+    secondaryVs,
+    uChannels,
+    primaryIsOpp,
+    maxOut,
+    passLimit,
+    ctx,
+    out,
+  } = params;
+  const perSlot = Math.max(
+    64,
+    Math.floor(
+      Math.max(0, passLimit - ctx.attempts.count) /
+        Math.max(1, primaryVs.length),
+    ),
+  );
+  for (const vPrimary of primaryVs) {
+    if (
+      out.size >= maxOut ||
+      ctx.attempts.count >= passLimit ||
+      attemptBudgetExhausted(ctx)
+    )
+      break;
+    const slotEnd = Math.min(passLimit, ctx.attempts.count + perSlot);
+    let found = false;
+    for (const uCh of uChannels) {
+      for (const vSecondary of secondaryVs) {
+        if (ctx.attempts.count >= slotEnd) break;
+        const vOwn = primaryIsOpp ? vSecondary : vPrimary;
+        const vOpp = primaryIsOpp ? vPrimary : vSecondary;
+        const tree = buildCrossFaceTree(
+          originKey,
+          straight,
+          sameFaceBent,
+          crossFace,
+          vOwn,
+          uCh,
+          vOpp,
+          ctx,
+        );
+        if (!tree || out.has(tree.tieKey)) continue;
+        out.set(tree.tieKey, tree);
+        found = true;
+        break;
+      }
+      if (found || ctx.attempts.count >= slotEnd) break;
+    }
+  }
+}
+
 function addCrossFaceCandidates(
   originKey: string,
   straight: readonly PlannedDemandRoute[],
   sameFaceBent: readonly AttachmentDemand[],
   crossFace: readonly AttachmentDemand[],
-  ownVs: readonly number[],
-  oppVs: readonly number[],
+  rawOwnVs: readonly number[],
+  rawOppVs: readonly number[],
   uChannels: readonly number[],
   ctx: CandidateContext,
   out: Map<string, CandidateTree>,
 ): void {
+  const { own: ownVs, opp: oppVs } = filterViableCrossVs(
+    crossFace,
+    rawOwnVs,
+    rawOppVs,
+    ctx,
+  );
   const halfBudget = Math.max(1, Math.floor(ctx.budget / 2));
-  // Pass 1: cover distinct vOpp slots (long run on opposite face).
-  for (const vOpp of oppVs) {
-    if (out.size >= halfBudget) break;
-    let found = false;
-    for (const uCh of uChannels) {
-      for (const vOwn of ownVs) {
-        const tree = buildCrossFaceTree(
-          originKey,
-          straight,
-          sameFaceBent,
-          crossFace,
-          vOwn,
-          uCh,
-          vOpp,
-          ctx,
-        );
-        if (!tree || out.has(tree.tieKey)) continue;
-        out.set(tree.tieKey, tree);
-        found = true;
-        break;
-      }
-      if (found) break;
-    }
-  }
-  // Pass 2: cover distinct vOwn slots (long run on origin face, crossing near target).
+  const pass1Limit = Math.min(
+    ctx.attemptBudget,
+    ctx.attempts.count + Math.max(32, Math.floor(ctx.attemptBudget / 2)),
+  );
+  runCrossFacePass({
+    originKey,
+    straight,
+    sameFaceBent,
+    crossFace,
+    primaryVs: oppVs,
+    secondaryVs: ownVs,
+    uChannels,
+    primaryIsOpp: true,
+    maxOut: halfBudget,
+    passLimit: pass1Limit,
+    ctx,
+    out,
+  });
   const second = uChannels[1];
   const targetFirst =
     second !== undefined
       ? [second, ...uChannels.filter((_, i) => i !== 1)]
       : uChannels;
-  for (const vOwn of ownVs) {
-    if (out.size >= ctx.budget) break;
-    let found = false;
-    for (const uCh of targetFirst) {
-      for (const vOpp of oppVs) {
-        const tree = buildCrossFaceTree(
-          originKey,
-          straight,
-          sameFaceBent,
-          crossFace,
-          vOwn,
-          uCh,
-          vOpp,
-          ctx,
-        );
-        if (!tree || out.has(tree.tieKey)) continue;
-        out.set(tree.tieKey, tree);
-        found = true;
-        break;
-      }
-      if (found) break;
-    }
-  }
+  runCrossFacePass({
+    originKey,
+    straight,
+    sameFaceBent,
+    crossFace,
+    primaryVs: ownVs,
+    secondaryVs: oppVs,
+    uChannels: targetFirst,
+    primaryIsOpp: false,
+    maxOut: ctx.budget,
+    passLimit: ctx.attemptBudget,
+    ctx,
+    out,
+  });
 }
 
 function populateBentCandidates(
@@ -441,6 +543,7 @@ export function generateOriginCandidates(
   group: OriginGroup,
   ctx: CandidateContext,
 ): CandidateTree[] {
+  ctx.attempts.count = 0;
   const { originKey, demands } = group;
   const first = demands[0];
   if (!first) return [];

@@ -288,4 +288,126 @@ describe("circuit-attachment-clearance verifier", () => {
     });
     expect(res.ok).toBe(false);
   });
+
+  it("rejects the miter-join counterexample (0.075 mm actual corner separation) and accepts safe miter corners", () => {
+    const dA = makeDemand({
+      id: "miterA",
+      pinId: "p0",
+      terminalKeyName: "11",
+      origin: { x: 0, y: 5 },
+      target: { x: 5, y: 10 },
+      originSide: "WEST",
+      targetSide: "WEST",
+      actualStrokeMm: 0.55,
+      reservedStrokeMm: 0.55,
+      paintOrder: 0,
+    });
+    const makeMiterB = (corner: number): PlannedDemandRoute => {
+      const demand = makeDemand({
+        id: "miterB",
+        pinId: "p1",
+        terminalKeyName: "21",
+        origin: { x: 20, y: 15 },
+        target: { x: 15, y: corner },
+        originSide: "EAST",
+        targetSide: "EAST",
+        actualStrokeMm: 0.55,
+        reservedStrokeMm: 0.55,
+        paintOrder: 1,
+      });
+      return {
+        demand,
+        points: [
+          { x: 20, y: 15 },
+          { x: corner, y: 15 },
+          { x: corner, y: corner },
+          { x: 15, y: corner },
+        ],
+        legacySafe: false,
+      };
+    };
+    const routeA: PlannedDemandRoute = {
+      demand: dA,
+      points: [
+        { x: 0, y: 5 },
+        { x: 10, y: 5 },
+        { x: 10, y: 10 },
+        { x: 5, y: 10 },
+      ],
+      legacySafe: false,
+    };
+    const closeB = makeMiterB(10.603);
+    expect(
+      validateAttachmentPlan({
+        demands: [dA, closeB.demand],
+        routes: [routeA, closeB],
+        obstacles: [],
+        bounds,
+        vertical: false,
+      }).ok,
+    ).toBe(false);
+
+    // Corner at (10.764, 10.764): corner-to-corner distance = 0.214*sqrt(2) = 0.3026 mm >= 0.302 mm.
+    const safeB = makeMiterB(10.764);
+    const accepted = validateAttachmentPlan({
+      demands: [dA, safeB.demand],
+      routes: [routeA, safeB],
+      obstacles: [],
+      bounds,
+      vertical: false,
+    });
+    expect(accepted.ok, accepted.violations.join("; ")).toBe(true);
+  });
+
+  it("rejects mixing a routed contact demand with an unrouted non-contact demand at the same physical origin", () => {
+    const contact = makeDemand({
+      id: "cA1",
+      pinId: "p0",
+      terminalKeyName: "A1",
+      origin: { x: 10.5, y: 0 },
+      target: { x: 10.5, y: 12 },
+      paintOrder: 0,
+    });
+    const unroutedCoil: AttachmentDemand = {
+      ...makeDemand({
+        id: "coilA1",
+        functionKey: "coil",
+        rowIndex: 1,
+        pinId: "p0",
+        terminalKeyName: "A1",
+        origin: { x: 10.5, y: 0 },
+        target: { x: 24.5, y: 12 },
+        paintOrder: 1,
+      }),
+      routable: false,
+    };
+    const legacyCoilObstacle: AttachmentObstacle = {
+      id: "legacy-lead:coilA1:s0",
+      kind: "non-contact-lead",
+      segment: [
+        { x: 10.5, y: 0 },
+        { x: 10.5, y: 1 },
+      ],
+      halfStrokeMm: 0.4,
+      clearanceMm: 0.302,
+      allowedOriginKey: unroutedCoil.originKey,
+    };
+    const res = validateAttachmentPlan({
+      demands: [contact, unroutedCoil],
+      routes: [
+        {
+          demand: contact,
+          points: [
+            { x: 10.5, y: 0 },
+            { x: 10.5, y: 12 },
+          ],
+          legacySafe: false,
+        },
+      ],
+      obstacles: [legacyCoilObstacle],
+      bounds,
+      vertical: true,
+    });
+    expect(res.ok).toBe(false);
+  });
 });

@@ -238,4 +238,47 @@ describe("contact-attachment acceptance fixtures", () => {
       expect(caught.error.details?.attachmentCapacity).toBeDefined();
     }
   });
+
+  it("plans shared-origin relay NC(A1,14) + NO(A1,12) + coil(A1,A2) without legacy white halos in compact LTR and TTB tabloid", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-3fn-${flow}`,
+        rows: [
+          { key: "nc", state: "closed", terminals: ["A1", "14"] },
+          { key: "no", state: "open", terminals: ["A1", "12"] },
+        ],
+        includeCoil: true,
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets).toHaveLength(1);
+      const svg = res.value.sheets[0]?.svg ?? "";
+      expect(attachmentPaths(svg), flow).toHaveLength(6);
+      expect(svg, flow).not.toContain('stroke="white" stroke-width=".8"');
+    }
+  });
+
+  it("plans shared-origin contact(14,A1) + coil(A1,A2) without legacy white halos in compact LTR and TTB tabloid", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-2fn-${flow}`,
+        rows: [{ key: "c1", state: "open", terminals: ["14", "A1"] }],
+        includeCoil: true,
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets).toHaveLength(1);
+      const svg = res.value.sheets[0]?.svg ?? "";
+      expect(attachmentPaths(svg), flow).toHaveLength(4);
+      expect(svg, flow).not.toContain('stroke="white" stroke-width=".8"');
+    }
+  });
 });

@@ -2,7 +2,7 @@ import {
   circuitTerminalAttachments,
   emitPlannedRowAttachments,
 } from "../symbols/circuit-attachments.js";
-import { isRoutableContactRow } from "../symbols/circuit-attachment-plan.js";
+import { planCoversRow } from "../symbols/circuit-attachment-plan.js";
 import { TERMINAL_TEXT_SIZE } from "../symbols/circuit-text.js";
 import { emitCircuitContactCaption } from "../symbols/circuit-caption.js";
 import {
@@ -303,7 +303,7 @@ function emitNodeExtras(state: EmissionRow) {
   if (!oneSidedFunction(f, mark) || f.kind === "bus") {
     const plan = state.attachmentPlan;
     const rowIndex = node.rows.indexOf(row);
-    if (plan && plan.variant !== "legacy" && isRoutableContactRow(row))
+    if (plan && plan.variant !== "legacy" && planCoversRow(plan, rowIndex))
       out.push(emitPlannedRowAttachments(rowIndex, plan, attachmentWeights));
     else
       out.push(

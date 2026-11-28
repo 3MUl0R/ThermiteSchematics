@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { renderSchematicPacket } from "../src/sheets.js";
 import {
   subtractIntervals,
   trackCapacity,
@@ -11,6 +12,12 @@ import {
 } from "../src/symbols/circuit-attachment-plan.js";
 import { assignAttachmentTracks } from "../src/symbols/circuit-attachment-tracks.js";
 import { ATTACHMENT_TRACK_PITCH_MM } from "../src/symbols/circuit-attachment-types.js";
+import { compileRelayFixture } from "./circuit-attachment-fixtures.js";
+
+const cleanups: (() => Promise<void>)[] = [];
+afterAll(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
+});
 
 const UID = "20000000-0000-4000-8000-000000000001";
 const term = (terminalKey: string) => ({ deviceUid: UID, terminalKey });
@@ -162,6 +169,76 @@ describe("circuit-attachment-capacity refusal and band math", () => {
     if (res.kind === "capacity-failure") {
       expect(res.failure.stage).toBe("search-limit");
       expect(res.failure.reason).toContain("search budget");
+    }
+  });
+
+  it("enforces deterministic candidate-attempt and validation-op budgets", () => {
+    const { node, centers } = crampedOwner(32);
+    const input = {
+      node,
+      centers,
+      vertical: true,
+      oneSided: () => false,
+      pinLabel,
+    };
+    const demands = collectAttachmentDemands(input);
+    const obstacles = collectAttachmentObstacles(input, demands);
+    const base = {
+      deviceUid: UID,
+      designation: "R1",
+      fingerprint: attachmentPlanFingerprint(input),
+      width: node.width,
+      height: node.height,
+      vertical: true,
+      centers,
+      demands,
+      obstacles,
+    };
+    const attemptCap = assignAttachmentTracks({
+      ...base,
+      candidateAttemptBudget: 1,
+    });
+    expect(attemptCap.kind).toBe("capacity-failure");
+    if (attemptCap.kind === "capacity-failure")
+      expect(attemptCap.failure.stage).toBe("search-limit");
+
+    const valCap = assignAttachmentTracks({ ...base, validationBudget: 1 });
+    expect(valCap.kind).toBe("capacity-failure");
+    if (valCap.kind === "capacity-failure")
+      expect(valCap.failure.stage).toBe("search-limit");
+  });
+
+  it("resolves 17 dense cross-side commons on compact TTB within a 5 s budget", async () => {
+    const rows = [];
+    for (let i = 1; i <= 17; i++)
+      rows.push({
+        key: `a${i}`,
+        state: "open" as const,
+        terminals: [`${i}`, `${50 + i}`] as const,
+      });
+    for (let i = 1; i <= 17; i++)
+      rows.push({
+        key: `b${i}`,
+        state: "open" as const,
+        terminals: [`${100 + i}`, `${i}`] as const,
+      });
+    const f = await compileRelayFixture({
+      name: "stress-17-cross-ttb",
+      rows,
+      flow: "top-to-bottom",
+      layout: "compact",
+      page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+    });
+    cleanups.push(f.cleanup);
+    const t0 = performance.now();
+    const res = await renderSchematicPacket(f.ir, f.request);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(5000);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("R006");
+      expect(res.error.reason).toBe("unprintable-layout");
+      expect(res.error.details?.attachmentCapacity).toBeDefined();
     }
   });
 });

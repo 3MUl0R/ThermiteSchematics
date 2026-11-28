@@ -118,6 +118,37 @@ export function segmentBoundingBox(
   };
 }
 
+/** Exact swept ink rectangle for an orthogonal segment with butt caps and miter joins. */
+export function sweptOrthogonalSegmentBox(
+  seg: AttachmentSegment,
+  halfStrokeMm: number,
+  startIsBend: boolean,
+  endIsBend: boolean,
+): AttachmentBox {
+  if (!isOrthogonalSegment(seg)) return segmentBoundingBox(seg, halfStrokeMm);
+  const [a, b] = seg;
+  if (isHorizontalSegment(seg)) {
+    const aIsMin = a.x <= b.x;
+    const minExt = (aIsMin ? startIsBend : endIsBend) ? halfStrokeMm : 0;
+    const maxExt = (aIsMin ? endIsBend : startIsBend) ? halfStrokeMm : 0;
+    return {
+      left: Math.min(a.x, b.x) - minExt,
+      right: Math.max(a.x, b.x) + maxExt,
+      top: a.y - halfStrokeMm,
+      bottom: a.y + halfStrokeMm,
+    };
+  }
+  const aIsMin = a.y <= b.y;
+  const minExt = (aIsMin ? startIsBend : endIsBend) ? halfStrokeMm : 0;
+  const maxExt = (aIsMin ? endIsBend : startIsBend) ? halfStrokeMm : 0;
+  return {
+    left: a.x - halfStrokeMm,
+    right: a.x + halfStrokeMm,
+    top: Math.min(a.y, b.y) - minExt,
+    bottom: Math.max(a.y, b.y) + maxExt,
+  };
+}
+
 export function boxToBoxDistance(a: AttachmentBox, b: AttachmentBox): number {
   const dx = Math.max(a.left - b.right, b.left - a.right, 0);
   const dy = Math.max(a.top - b.bottom, b.top - a.bottom, 0);

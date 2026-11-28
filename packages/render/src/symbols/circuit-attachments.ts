@@ -52,7 +52,7 @@ export function emitPlannedAttachment(
     demand.terminal.deviceUid,
     demand.terminal.terminalKey,
   ]);
-  return `<g data-terminal-attachment="${attr(terminalAttr)}" data-attachment-from="${attr(JSON.stringify(demand.origin))}" data-attachment-to="${attr(JSON.stringify(demand.target))}">${knockouts}<path data-electrical-role="terminal-lead" d="${d}" fill="none" stroke="#17212b" stroke-width="${n(stroke)}"/></g>`;
+  return `<g data-terminal-attachment="${attr(terminalAttr)}" data-attachment-from="${attr(JSON.stringify(demand.origin))}" data-attachment-to="${attr(JSON.stringify(demand.target))}">${knockouts}<path data-electrical-role="terminal-lead" d="${d}" fill="none" stroke="#17212b" stroke-width="${n(stroke)}" stroke-linecap="butt" stroke-linejoin="miter"/></g>`;
 }
 
 /** Emit all planned attachments for a single contact row in exact authored end order. */
