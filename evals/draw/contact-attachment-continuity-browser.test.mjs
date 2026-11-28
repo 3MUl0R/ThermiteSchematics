@@ -40,6 +40,40 @@ async function runFixture(options) {
   };
 }
 
+function assertOraclePass(m, raster, expectedLeads, label) {
+  expect(m.native.error, label).toBeUndefined();
+  expect(m.native.ownerCount, label).toBeGreaterThan(0);
+  expect(m.native.measuredLeads, label).toBeGreaterThan(0);
+  expect(m.native.measuredLeads, label).toBe(m.native.emittedAttachments);
+  expect(m.native.measuredLeads, label).toBe(m.native.svgDeviceAttachments);
+  if (expectedLeads !== undefined)
+    expect(m.native.measuredLeads, label).toBe(expectedLeads);
+  expect(m.native.marksSampled, label).toBeGreaterThan(0);
+  expect(m.native.markViolations, label).toBe(0);
+  expect(m.crossings, label).toHaveLength(0);
+  expect(m.dq13Attach.findings, label).toHaveLength(0);
+  for (const r of m.native.rayReports) {
+    expect(r.foreignContacts, `${label} ${r.att}`).toBe(0);
+    expect(r.foreignOriginContacts, `${label} ${r.att}`).toBe(0);
+    expect(r.unauthorizedGaps, `${label} ${r.att}`).toBe(0);
+    expect(r.maxUnauthorizedGapMm, `${label} ${r.att}`).toBeLessThan(0.1);
+    if (r.minWhiteMarginMm !== null)
+      expect(r.minWhiteMarginMm, `${label} ${r.att}`).toBeGreaterThanOrEqual(
+        0.3,
+      );
+  }
+  if (raster) {
+    expect(raster.error, label).toBeUndefined();
+    expect(raster.measuredLeads, label).toBeGreaterThan(0);
+    expect(raster.measuredLeads, label).toBe(raster.emittedAttachments);
+    if (expectedLeads !== undefined)
+      expect(raster.measuredLeads, label).toBe(expectedLeads);
+    expect(raster.distinctOrigins, label).toBeGreaterThan(0);
+    expect(raster.adjacentDistinctOriginPixels, label).toBe(0);
+    expect(raster.adjacentDistinctNetPixels, label).toBe(0);
+  }
+}
+
 describe("contact-attachment continuity & label clearance (Chromium oracle)", () => {
   it("clears R1 11 [+1] with zero label crossings and continuous branches", async () => {
     const { f, svg, r1Uid } = await runFixture({
@@ -53,12 +87,8 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
       flow: "top-to-bottom",
     });
     const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
-    expect(m.crossings).toHaveLength(0);
-    expect(m.dq13Attach.findings).toHaveLength(0);
-    for (const r of m.native.rayReports) {
-      expect(r.foreignContacts).toBe(0);
-      expect(r.unauthorizedGaps).toBe(0);
-    }
+    const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+    assertOraclePass(m, r, 6, "dol-r1-equiv");
   });
 
   it("renders four contacts sharing 111111 [+12] with zero notches", async () => {
@@ -74,12 +104,8 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
       flow: "top-to-bottom",
     });
     const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
-    expect(m.crossings).toHaveLength(0);
-    expect(m.dq13Attach.findings).toHaveLength(0);
-    for (const r of m.native.rayReports) {
-      expect(r.foreignContacts).toBe(0);
-      expect(r.unauthorizedGaps).toBe(0);
-    }
+    const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+    assertOraclePass(m, r, 8, "four-contact-111111");
   });
 
   it("renders alternating 111111 / 333333 [+12] TTB with >=0.30 mm crossing white gap", async () => {
@@ -95,21 +121,8 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
       flow: "top-to-bottom",
     });
     const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
-    expect(m.crossings).toHaveLength(0);
-    expect(m.dq13Attach.findings).toHaveLength(0);
-    for (const r of m.native.rayReports) {
-      expect(r.foreignContacts).toBe(0);
-      expect(r.unauthorizedGaps).toBe(0);
-      if (r.minWhiteMarginMm !== null)
-        expect(r.minWhiteMarginMm).toBeGreaterThanOrEqual(0.28);
-    }
-    const raster = await checkProvenanceRasterSeparation(
-      page,
-      svg,
-      f.ir,
-      r1Uid,
-    );
-    expect(raster.adjacentDistinctNetPixels).toBe(0);
+    const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+    assertOraclePass(m, r, 8, "alternating-2-ttb");
   });
 
   it("renders six alternating rows across three commons [+12] in both LTR and TTB", async () => {
@@ -121,23 +134,12 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
         flow,
       });
       const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
-      expect(m.crossings, flow).toHaveLength(0);
-      expect(m.dq13Attach.findings, flow).toHaveLength(0);
-      for (const r of m.native.rayReports) {
-        expect(r.foreignContacts, `${flow} ${r.att}`).toBe(0);
-        expect(r.unauthorizedGaps, `${flow} ${r.att}`).toBe(0);
-      }
-      const raster = await checkProvenanceRasterSeparation(
-        page,
-        svg,
-        f.ir,
-        r1Uid,
-      );
-      expect(raster.adjacentDistinctNetPixels, flow).toBe(0);
+      const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+      assertOraclePass(m, r, 12, `six-3-${flow}`);
     }
   });
 
-  it("renders mixed same-net and distinct-net six-row commons cleanly in LTR and TTB", async () => {
+  it("measures all 12 leads on mixed same-net/distinct-net six-row commons despite junction circles", async () => {
     for (const flow of ["left-to-right", "top-to-bottom"]) {
       const { f, svg, r1Uid } = await runFixture({
         name: `mixed-net-${flow}`,
@@ -147,19 +149,46 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
         flow,
       });
       const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
-      expect(m.crossings, flow).toHaveLength(0);
-      expect(m.dq13Attach.findings, flow).toHaveLength(0);
-      for (const r of m.native.rayReports) {
-        expect(r.foreignContacts, `${flow} ${r.att}`).toBe(0);
-        expect(r.unauthorizedGaps, `${flow} ${r.att}`).toBe(0);
-      }
-      const raster = await checkProvenanceRasterSeparation(
-        page,
-        svg,
-        f.ir,
-        r1Uid,
-      );
-      expect(raster.adjacentDistinctNetPixels, flow).toBe(0);
+      const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+      assertOraclePass(m, r, 12, `mixed-net-${flow}`);
+      // 9 distinct physical origins (111111, 333333, 555555 + 6 targets), even though 111111 & 333333 share a net.
+      expect(r.distinctOrigins, flow).toBe(9);
+      expect(r.distinctNets, flow).toBeLessThan(r.distinctOrigins);
+    }
+  });
+
+  it("paints continuous branches on shared-origin relay NC(A1,14) + NO(A1,12) + coil(A1,A2) in compact LTR and TTB tabloid", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"]) {
+      const { f, svg, r1Uid } = await runFixture({
+        name: `shared-a1-3fn-oracle-${flow}`,
+        rows: [
+          { key: "nc", state: "closed", terminals: ["A1", "14"] },
+          { key: "no", state: "open", terminals: ["A1", "12"] },
+        ],
+        includeCoil: true,
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
+      const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+      assertOraclePass(m, r, 6, `shared-a1-3fn-${flow}`);
+    }
+  });
+
+  it("paints continuous branches without A2 label crossing on contact(14,A1) + coil(A1,A2) in compact LTR and TTB tabloid", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"]) {
+      const { f, svg, r1Uid } = await runFixture({
+        name: `shared-a1-2fn-oracle-${flow}`,
+        rows: [{ key: "c1", state: "open", terminals: ["14", "A1"] }],
+        includeCoil: true,
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
+      const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+      assertOraclePass(m, r, 4, `shared-a1-2fn-${flow}`);
     }
   });
 });
