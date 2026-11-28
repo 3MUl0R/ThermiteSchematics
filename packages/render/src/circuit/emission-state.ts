@@ -1,4 +1,5 @@
 import { nodeCaptionSegments } from "../symbols/circuit-node-ink.js";
+import type { NodeAttachmentPlan } from "../symbols/circuit-attachment-types.js";
 import { type CaptionBox } from "../symbols/circuit-caption.js";
 import { strokeBoxes } from "../symbols/caption-ink.js";
 import type { Diagnostic } from "@thermite/schema";
@@ -52,6 +53,7 @@ export type CaptionCenter = {
   bounds: CaptionBox;
 };
 export type EmissionState = EmissionPlaced & {
+  attachmentPlan?: NodeAttachmentPlan | undefined;
   captionCenters: CaptionCenter[];
   captionSegments: ReturnType<typeof nodeCaptionSegments>["captionSegments"];
   ownerSegments: ReturnType<typeof nodeCaptionSegments>["ownerSegments"];

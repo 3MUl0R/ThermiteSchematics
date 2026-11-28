@@ -1,4 +1,5 @@
 import type { DeviceTagPlan } from "../device-tags.js";
+import type { NodeAttachmentPlan } from "../symbols/circuit-attachment-types.js";
 import { circuitTagReservation } from "../symbols/circuit-caption-reservation.js";
 import type {
   IrDevice,
@@ -57,6 +58,7 @@ export type DeviceNode = {
     destinations: string[];
   }[];
   gangs: string[][];
+  attachmentPlan?: NodeAttachmentPlan;
   tagLane?: {
     body: DeviceNode;
     plan: DeviceTagPlan;

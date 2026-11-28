@@ -2,8 +2,7 @@ import { terminalAttachmentStroke } from "../symbols/attachment-stroke.js";
 import { terminalPortAttribute } from "../layout/port-attributes.js";
 import { deviceTagSvg } from "../device-tag-svg.js";
 import { ownedTagText, tagAttributes } from "../device-tag-ownership.js";
-import { TERMINAL_TEXT_SIZE } from "../symbols/circuit-text.js";
-import { LATERAL_PIN_INSET_MM } from "./pin-clearance.js";
+import { terminalLabelPlacement } from "../symbols/circuit-attachment-plan.js";
 import { nodeCaptionSegments } from "../symbols/circuit-node-ink.js";
 import { type CaptionBox } from "../symbols/circuit-caption.js";
 import {
@@ -53,6 +52,7 @@ export function emitCircuitNode(
     captionCenters,
     vertical,
     hooks.oneSidedFunction,
+    node.attachmentPlan,
   );
   const captionBoxes = nodeCaptionBoxes(placed, captionSegments, ownerSegments);
   const bounds = {
@@ -64,6 +64,7 @@ export function emitCircuitNode(
   const obstacles = strokeBoxes(ownerSegments, 0.4);
   const state = {
     ...placed,
+    attachmentPlan: node.attachmentPlan,
     captionCenters,
     captionSegments,
     ownerSegments,
@@ -273,10 +274,6 @@ function splitNorthPinNeedsPeerLane(p: Pin, state: EmissionBase): boolean {
   );
 }
 
-function northPinBaselineY(p: Pin, state: EmissionBase): number {
-  return splitNorthPinNeedsPeerLane(p, state) ? 3.8 : 6;
-}
-
 function nodeCaptionBoxes(
   state: EmissionPlaced,
   captionSegments: EmissionState["captionSegments"],
@@ -287,23 +284,15 @@ function nodeCaptionBoxes(
   const captionBoxes: CaptionBox[] = [
     ...node.pins
       .filter((p) => !p.omitLabel)
-      .map((p) =>
-        box(
+      .map((p) => {
+        const placed = terminalLabelPlacement(
+          node,
+          p,
           pinLabel(p),
-          p.side === "WEST"
-            ? 1.5
-            : p.side === "EAST"
-              ? node.width - 1.5
-              : p.x + 1,
-          p.side === "WEST" || p.side === "EAST"
-            ? p.y - 1.5
-            : p.side === "NORTH"
-              ? northPinBaselineY(p, state)
-              : node.height - 1.5,
-          TERMINAL_TEXT_SIZE,
-          p.side === "EAST" ? "end" : "start",
-        ),
-      ),
+          splitNorthPinNeedsPeerLane(p, state),
+        );
+        return box(placed.text, placed.x, placed.y, placed.size, placed.anchor);
+      }),
     ...node.rows.flatMap((row) =>
       rowInBodyTexts(row, state).map((t) =>
         box(t.value, t.x, t.y, t.size, t.anchor),
@@ -455,42 +444,15 @@ function emitNodePin(p: Pin, state: EmissionState) {
     circuitTerminal(p.x, p.y, false),
   );
   if (!p.omitLabel) {
-    const label = pinLabel(p);
-    if (p.side === "WEST")
-      out.push(
-        text(
-          "body",
-          LATERAL_PIN_INSET_MM,
-          p.y - LATERAL_PIN_INSET_MM,
-          label,
-          TERMINAL_TEXT_SIZE,
-        ),
-      );
-    else if (p.side === "EAST")
-      out.push(
-        text(
-          "body",
-          node.width - LATERAL_PIN_INSET_MM,
-          p.y - LATERAL_PIN_INSET_MM,
-          label,
-          TERMINAL_TEXT_SIZE,
-          "end",
-        ),
-      );
-    else if (p.side === "NORTH")
-      out.push(
-        text(
-          "body",
-          p.x + 1,
-          northPinBaselineY(p, state),
-          label,
-          TERMINAL_TEXT_SIZE,
-        ),
-      );
-    else
-      out.push(
-        text("body", p.x + 1, node.height - 1.5, label, TERMINAL_TEXT_SIZE),
-      );
+    const placed = terminalLabelPlacement(
+      node,
+      p,
+      pinLabel(p),
+      splitNorthPinNeedsPeerLane(p, state),
+    );
+    out.push(
+      text("body", placed.x, placed.y, placed.text, placed.size, placed.anchor),
+    );
   }
   if (p.outside)
     out.push(
