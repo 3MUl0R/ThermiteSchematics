@@ -6,6 +6,12 @@ import {
 import type { Diagnostic } from "@thermite/schema";
 import type { ElectricalIr, IrFunction, TerminalId } from "@thermite/compiler";
 import { circuitMark, isCircuitTerminalStrip } from "../symbols/circuit.js";
+import {
+  buildNetIdByTerminal,
+  preLayoutAttachmentWeights,
+  reserveContactAttachments,
+  type AttachmentReservationHooks,
+} from "./attachment-reservation.js";
 import type { DeviceNode, PhysicalConductor } from "./types.js";
 import { buildDeviceNode, type NodeContext, type NodeSpec } from "./nodes.js";
 type NodeHooks = Pick<
@@ -17,17 +23,20 @@ type NodeHooks = Pick<
   | "channelLabelLines"
   | "pinLabel"
   | "selectedSourceTerminals"
-> & {
-  conductorLabelLines: (c: PhysicalConductor) => string[];
-  emitNode: (
-    node: DeviceNode,
-    x: number,
-    y: number,
-    vertical: boolean,
-    conductors: PhysicalConductor[],
-    diagnostics: Diagnostic[],
-  ) => string;
-};
+> &
+  Pick<AttachmentReservationHooks, "mechanicalGangs"> & {
+    conductorLabelLines: (c: PhysicalConductor) => string[];
+    emitNode: (
+      node: DeviceNode,
+      x: number,
+      y: number,
+      vertical: boolean,
+      conductors: PhysicalConductor[],
+      diagnostics: Diagnostic[],
+      omitDesignation?: boolean,
+      attachmentWeights?: ReadonlyMap<string, number>,
+    ) => string;
+  };
 type SelectionState = NodeContext & { distributed: boolean };
 
 export function makeCircuitNodes(
@@ -57,10 +66,35 @@ export function makeCircuitNodes(
     buildDeviceNode(spec, index, state),
   );
   const { emitNode } = hooks;
-  reserveCircuitCaptions(result, vertical, (node) =>
-    emitNode(node, 0, 0, vertical, conductors, []),
-  );
-  return result.map((node) => reserveCircuitDeviceTag(node, vertical));
+  const netIdByTerminal = buildNetIdByTerminal(ir, hooks.key);
+  const weights = preLayoutAttachmentWeights(result, conductors, hooks.key);
+  reserveCircuitCaptions(result, vertical, (node) => {
+    reserveContactAttachments(
+      [node],
+      vertical,
+      hooks,
+      netIdByTerminal,
+      weights,
+    );
+    return emitNode(node, 0, 0, vertical, conductors, [], false, weights);
+  });
+  const tagged = result.map((node) => reserveCircuitDeviceTag(node, vertical));
+  reserveContactAttachments(tagged, vertical, hooks, netIdByTerminal, weights);
+  for (const node of tagged) {
+    const body = node.tagLane ? node.tagLane.body : node;
+    if (body.attachmentPlan && body.attachmentPlan.variant !== "legacy")
+      emitNode(
+        body,
+        0,
+        0,
+        vertical,
+        conductors,
+        [],
+        Boolean(node.tagLane),
+        weights,
+      );
+  }
+  return tagged;
 }
 
 function nodeSelectionState(

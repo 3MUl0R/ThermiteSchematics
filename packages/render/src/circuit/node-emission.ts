@@ -2,7 +2,15 @@ import { terminalAttachmentStroke } from "../symbols/attachment-stroke.js";
 import { terminalPortAttribute } from "../layout/port-attributes.js";
 import { deviceTagSvg } from "../device-tag-svg.js";
 import { ownedTagText, tagAttributes } from "../device-tag-ownership.js";
-import { terminalLabelPlacement } from "../symbols/circuit-attachment-plan.js";
+import {
+  attachmentPlanFingerprint,
+  isRoutableContactRow,
+  terminalLabelPlacement,
+} from "../symbols/circuit-attachment-plan.js";
+import {
+  AttachmentCapacityError,
+  type NodeAttachmentPlan,
+} from "../symbols/circuit-attachment-types.js";
 import { nodeCaptionSegments } from "../symbols/circuit-node-ink.js";
 import { type CaptionBox } from "../symbols/circuit-caption.js";
 import {
@@ -47,12 +55,13 @@ export function emitCircuitNode(
   const placed = nodeEmissionPlacement(base);
   emitWindingCore(placed);
   const captionCenters = nodeCaptionCenters(placed);
+  const verifiedPlan = verifyNodeAttachmentPlan(placed, captionCenters);
   const { captionSegments, ownerSegments } = nodeCaptionSegments(
     node,
     captionCenters,
     vertical,
     hooks.oneSidedFunction,
-    node.attachmentPlan,
+    verifiedPlan,
   );
   const captionBoxes = nodeCaptionBoxes(placed, captionSegments, ownerSegments);
   const bounds = {
@@ -64,7 +73,7 @@ export function emitCircuitNode(
   const obstacles = strokeBoxes(ownerSegments, 0.4);
   const state = {
     ...placed,
-    attachmentPlan: node.attachmentPlan,
+    attachmentPlan: verifiedPlan,
     captionCenters,
     captionSegments,
     ownerSegments,
@@ -83,6 +92,73 @@ export function emitCircuitNode(
   );
   out.push("</g>");
   return out.join("");
+}
+
+function verifyNodeAttachmentPlan(
+  placed: EmissionPlaced,
+  captionCenters: readonly CaptionCenter[],
+): NodeAttachmentPlan | undefined {
+  const { node, vertical, pinLabel, attachmentWeights } = placed;
+  const plan = node.attachmentPlan;
+  if (!plan) return undefined;
+  if (!node.rows.some(isRoutableContactRow)) return undefined;
+  const pinById = new Map(node.pins.map((p) => [p.id, p]));
+  const expected = attachmentPlanFingerprint({
+    node,
+    centers: captionCenters,
+    vertical,
+    pinLabel: (pin) => {
+      const full = pinById.get(pin.id);
+      return full
+        ? pinLabel(full)
+        : `${pin.label ?? ""}${pin.outside ? ` [+${pin.outside}]` : ""}`;
+    },
+  });
+  if (plan.fingerprint !== expected)
+    throw new AttachmentCapacityError({
+      stage: "body",
+      deviceUid: node.device.uid,
+      designation: node.device.designation,
+      demandIds: plan.demands.map((d) => d.id),
+      terminalKeys: [
+        ...new Set(plan.demands.map((d) => d.terminal.terminalKey)),
+      ],
+      functionKeys: [...new Set(plan.demands.map((d) => d.functionKey))],
+      band: vertical ? "TTB" : "LTR",
+      clearanceMm: 0.302,
+      availableSpanMm: 0,
+      requiredSpanMm: 0,
+      availableTracks: 0,
+      requiredTracks: 0,
+      blockingObstacles: [],
+      reason: `${node.device.designation}: contact attachment plan fingerprint mismatch before emission.`,
+    });
+  if (plan.variant !== "legacy" && attachmentWeights) {
+    for (const route of plan.routes) {
+      const actual = terminalAttachmentStroke(
+        route.demand.pinId,
+        attachmentWeights,
+      );
+      if (actual > route.demand.reservedStrokeMm + 1e-4)
+        throw new AttachmentCapacityError({
+          stage: "body",
+          deviceUid: node.device.uid,
+          designation: node.device.designation,
+          demandIds: [route.demand.id],
+          terminalKeys: [route.demand.terminal.terminalKey],
+          functionKeys: [route.demand.functionKey],
+          band: vertical ? "TTB" : "LTR",
+          clearanceMm: 0.302,
+          availableSpanMm: 0,
+          requiredSpanMm: 0,
+          availableTracks: 0,
+          requiredTracks: 0,
+          blockingObstacles: [],
+          reason: `${node.device.designation}: final stroke ${actual} mm exceeds reserved ${route.demand.reservedStrokeMm} mm for ${route.demand.id}.`,
+        });
+    }
+  }
+  return plan;
 }
 
 function emitTaggedNode(

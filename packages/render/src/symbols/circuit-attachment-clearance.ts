@@ -88,6 +88,20 @@ function isOwnTipLandingSegment(
     : a.v >= b.v - TOL;
 }
 
+function isOwnPinEnclosureEntry(
+  seg: AttachmentSegment,
+  demand: AttachmentDemand,
+  obstacleSeg: AttachmentSegment,
+  vertical: boolean,
+): boolean {
+  if (!isOwnPinDepartureSegment(seg, demand, vertical)) return false;
+  if (
+    pointToSegmentDistance(demand.origin, obstacleSeg[0], obstacleSeg[1]) > 0.02
+  )
+    return false;
+  return isHorizontalSegment(seg) !== isHorizontalSegment(obstacleSeg);
+}
+
 /** Check whether a candidate segment clears one fixed obstacle with exact apertures. */
 export function segmentClearsObstacle(
   seg: AttachmentSegment,
@@ -100,6 +114,12 @@ export function segmentClearsObstacle(
     obstacle.kind === "pin-marker" &&
     obstacle.allowedOriginKey === demand.originKey &&
     isOwnPinDepartureSegment(seg, demand, vertical)
+  )
+    return true;
+  if (
+    obstacle.kind === "enclosure" &&
+    obstacle.segment &&
+    isOwnPinEnclosureEntry(seg, demand, obstacle.segment, vertical)
   )
     return true;
   if (

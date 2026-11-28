@@ -1,4 +1,8 @@
-import { circuitTerminalAttachments } from "../symbols/circuit-attachments.js";
+import {
+  circuitTerminalAttachments,
+  emitPlannedRowAttachments,
+} from "../symbols/circuit-attachments.js";
+import { isRoutableContactRow } from "../symbols/circuit-attachment-plan.js";
 import { TERMINAL_TEXT_SIZE } from "../symbols/circuit-text.js";
 import { emitCircuitContactCaption } from "../symbols/circuit-caption.js";
 import {
@@ -296,16 +300,22 @@ function emitNodeExtras(state: EmissionRow) {
     out.push(
       text("body", label.x, label.y, label.value, label.size, label.anchor),
     );
-  if (!oneSidedFunction(f, mark) || f.kind === "bus")
-    out.push(
-      circuitTerminalAttachments(
-        node,
-        f.terminals,
-        mark === "earth",
-        vertical,
-        cx,
-        cy,
-        attachmentWeights,
-      ),
-    );
+  if (!oneSidedFunction(f, mark) || f.kind === "bus") {
+    const plan = state.attachmentPlan;
+    const rowIndex = node.rows.indexOf(row);
+    if (plan && plan.variant !== "legacy" && isRoutableContactRow(row))
+      out.push(emitPlannedRowAttachments(rowIndex, plan, attachmentWeights));
+    else
+      out.push(
+        circuitTerminalAttachments(
+          node,
+          f.terminals,
+          mark === "earth",
+          vertical,
+          cx,
+          cy,
+          attachmentWeights,
+        ),
+      );
+  }
 }

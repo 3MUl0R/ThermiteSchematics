@@ -23,6 +23,7 @@ import "./symbols/caption-ink.js";
 import "./symbols/printable-label.js";
 import { unsupportedProfileError } from "./preflight.js";
 import { CircuitRenderError } from "./render-error-context.js";
+import { circuitLayoutFailureError } from "./circuit/attachment-reservation.js";
 import { resolveSensorSupply, type Diagnostic } from "@thermite/schema";
 import { orderCircuitGroupFunctions } from "./symbols/project-mappings.js";
 import { symbolProfile } from "./symbols/profiles.js";
@@ -372,6 +373,7 @@ const circuitNodeHooks = {
   pinLabel,
   selectedSourceTerminals,
   conductorLabelLines,
+  mechanicalGangs,
   emitNode,
 };
 
@@ -496,15 +498,12 @@ async function layoutGroup(
       `${ir.devices.find((d) => d.uid === f.id.deviceUid)!.designation}/${f.id.functionKey}`,
   );
   const conductorKeys = cs.map((c) => c.name);
-  const message =
-    cause instanceof Error ? cause.message : "Circuit layout failed.";
-  const renderError = new CircuitRenderError({
-    code: "R006",
-    root: "packet",
-    reason: "unprintable-layout",
-    message: `${message} Selected keys: functions ${functionKeys.join(", ")}; conductors ${conductorKeys.join(", ") || "none"}.`,
-    details: { groupId: group.id, functionKeys, conductorKeys },
-  });
+  const renderError = circuitLayoutFailureError(
+    group.id,
+    cause,
+    functionKeys,
+    conductorKeys,
+  );
   if (recovered) {
     rememberRecoveredRenderError(recovered, renderError);
     return recovered;

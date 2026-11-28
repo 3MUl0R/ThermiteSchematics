@@ -202,9 +202,16 @@ function faceBandIntervals(
   for (const obs of obstacles) {
     if (excludeLabels && obs.kind === "terminal-label") continue;
     if (excludeLabels && obs.kind === "pin-marker") continue;
-    if (obs.kind === "mark") continue;
+    if (
+      obs.kind === "mark" ||
+      obs.kind === "non-contact-lead" ||
+      obs.kind === "interface" ||
+      obs.kind === "gang"
+    )
+      continue;
     const uv = obstacleUVBox(obs, vertical);
     if (!uv) continue;
+    if (obs.kind === "enclosure" && uv.uMax - uv.uMin <= 1) continue;
     if (uv.vMax <= vStart - 1 || uv.vMin >= vEnd + 1) continue;
     const pad = halfStroke + (obs.box ? obs.halfStrokeMm : 0) + obs.clearanceMm;
     blocked.push([uv.vMin - pad, uv.vMax + pad]);
@@ -227,6 +234,7 @@ function uChannelIntervals(
     if (obs.kind === "pin-marker") continue;
     const uv = obstacleUVBox(obs, vertical);
     if (!uv) continue;
+    if (obs.kind === "enclosure" && uv.vMax - uv.vMin <= 1) continue;
     if (uv.vMax < vLow || uv.vMin > vHigh) continue;
     const pad = halfStroke + (obs.box ? obs.halfStrokeMm : 0) + obs.clearanceMm;
     blocked.push([uv.uMin - pad, uv.uMax + pad]);
