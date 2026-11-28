@@ -24,6 +24,10 @@ export function terminalLabelConductorFindings(g) {
   );
 }
 
+export function terminalLabelConductorCrossingGaps(g) {
+  return g?.terminalLabelConductorCrossingGaps ?? [];
+}
+
 export function circuitCaptionFindings(g) {
   return (g.circuitCaptionClearances ?? []).map(({ caption, ...measurement }) =>
     reportIssue("circuit-caption-body-clearance", caption, {

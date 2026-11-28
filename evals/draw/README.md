@@ -30,7 +30,7 @@ measurement (`terminal-label-conductor-crossing`, sibling to **5.35**, #667;
 related #481; `evals/draw/measurement/terminal-label-conductor-crossing.mjs`,
 `evals/draw/measurement/terminal-label-clearance.mjs`,
 `evals/draw/caption-mark-clearance.mjs`, `evals/draw/measurement/face-strokes.mjs`,
-`evals/draw/evaluate.mjs`):
+`evals/draw/measurement-coverage.mjs`, `evals/draw/evaluate.mjs`):
 
 - Measures every visible, non-white painted conductor or terminal-lead stroke
   (`.net-path`, `data-electrical-role="terminal-lead"`,
@@ -47,6 +47,12 @@ related #481; `evals/draw/measurement/terminal-label-conductor-crossing.mjs`,
   (0.005 mm step) and interior grid, catching both glyph-ink overlap and
   inter-token bisection (such as a vertical lead splitting `11 [+1]`) while
   ignoring white halo under-strokes.
+- Fails closed locally on unsupported clip-paths or masks on conductors, leads,
+  or terminal labels without aborting sheet geometry extraction: records
+  explicit `terminalLabelConductorCrossingGaps` (following
+  `measureNetLabelFrames` / `netLabelFrameGaps`) so `measurementCoverage` marks
+  **DQ-02** `not-measured` (never `pass`) while all other DQs on the same sheet
+  continue running.
 - Measurement-only on `dev`: #667 remains an open renderer defect. On `dev`,
   5.58 reports the known #667 terminal-lead crossing on `dol-p6-ttb` sheet 6
   (`R1.11`, `11 [+1]`) and on the synthetic NORTH and SOUTH top-to-bottom

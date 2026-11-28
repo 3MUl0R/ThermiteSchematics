@@ -12,8 +12,13 @@ import {
   openSheet,
   sheetMeasurementSource,
 } from "./browser.mjs";
-import { terminalLabelConductorFindings } from "./caption-mark-clearance.mjs";
+import {
+  terminalLabelConductorCrossingGaps,
+  terminalLabelConductorFindings,
+} from "./caption-mark-clearance.mjs";
 import { evaluateSheet, symbolsFromGeometry } from "./evaluate.mjs";
+import { end, nativeIr, wire } from "./tranche3-fixtures.mjs";
+import { wireLabelSupportAudit } from "./wire-label-support.mjs";
 import { EVALS_VERSION } from "./version.mjs";
 import { readReportSummary } from "./report-summary.mjs";
 
@@ -72,20 +77,26 @@ function leadFixtureSvg({
   stroke = "#17212b",
   role = "lead",
   afterLead = "",
+  leadAttrs = "",
+  labelAttrs = "",
+  defs = "",
+  extraBody = "",
 }) {
   const leadGroup =
     role === "conductor"
-      ? `<g data-circuit-conductor="W1"><path d="${leadPath}" fill="none" stroke="${stroke}" stroke-width="0.35"/></g>`
-      : `<g data-terminal-attachment='["r1","11"]'><path data-electrical-role="terminal-lead" d="${leadPath}" fill="none" stroke="${stroke}" stroke-width="0.35"/></g>`;
+      ? `<g data-circuit-conductor="W1"><path d="${leadPath}" fill="none" stroke="${stroke}" stroke-width="0.35" ${leadAttrs}/></g>`
+      : `<g data-terminal-attachment='["r1","11"]'><path data-electrical-role="terminal-lead" d="${leadPath}" fill="none" stroke="${stroke}" stroke-width="0.35" ${leadAttrs}/></g>`;
   return wrapSvg(`
+    ${defs}
     <g data-device-uid="r1" data-circuit-functions='[{"deviceUid":"r1","functionKey":"c1"}]' transform="translate(10 10)">
       ${leadGroup}
       ${afterLead}
       <g data-layout-port="n0p0" data-terminal-id='["r1","11"]' data-terminal-key="11">
         <circle data-terminal-marker="true" cx="10" cy="0" r=".65" fill="white" stroke="#17212b" stroke-width=".3"/>
-        <text data-text-role="body" x="11" y="6" text-anchor="start" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="2.5" fill="#17212b">11 [+1]</text>
+        <text data-text-role="body" x="11" y="6" text-anchor="start" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="2.5" fill="#17212b" ${labelAttrs}>11 [+1]</text>
       </g>
     </g>
+    ${extraBody}
   `);
 }
 
@@ -210,6 +221,34 @@ const CHANGEOVER_TTB_REQUEST = {
     },
   ],
 };
+
+const SYNTH_CLIP_SPEC = { id: "synth-clip", flow: "left-to-right" };
+const SYNTH_CLIP_SHEET = {
+  number: 1,
+  view: { format: "documentation-view/0.1", kind: "drawing" },
+  references: [],
+  continuations: [],
+};
+const SYNTH_CLIP_PACKET = { sheets: [SYNTH_CLIP_SHEET] };
+const EMPTY_IR = { devices: [], nets: [], functions: [] };
+
+function evaluateSyntheticSheet(g, ir = EMPTY_IR) {
+  return evaluateSheet(
+    SYNTH_CLIP_SPEC,
+    SYNTH_CLIP_SHEET,
+    SYNTH_CLIP_PACKET,
+    g,
+    ir,
+    [],
+    [],
+    symbolsFromGeometry(g, ir),
+    [],
+    [g],
+  );
+}
+
+const svgDq02 = (rows) =>
+  rows.find((row) => row.dq === "DQ-02" && row.medium === "svg");
 
 describe("terminal-label conductor and lead crossing measurement (#667)", () => {
   it("passes just-clear and fails just-crossing on vertical and horizontal boundaries", async () => {
@@ -373,6 +412,116 @@ describe("terminal-label conductor and lead crossing measurement (#667)", () => 
         );
         expect(crossingFindings).toEqual([expectedFinding]);
       }
+    }
+  });
+
+  it("fails closed locally on an unsupported conductor clip without aborting DQ-12 or DQ-16", async () => {
+    const clean = await openSheet(
+      page,
+      leadFixtureSvg({ leadPath: "M 40 0 L 40 14", role: "conductor" }),
+    );
+    expect(terminalLabelConductorCrossingGaps(clean)).toEqual([]);
+    expect(svgDq02(evaluateSyntheticSheet(clean))?.status).toBe("pass");
+
+    const clippedConductor = await openSheet(
+      page,
+      leadFixtureSvg({
+        leadPath: "M 40 0 L 40 14",
+        role: "conductor",
+        leadAttrs: 'clip-path="url(#missing)"',
+      }),
+    );
+    expect(terminalLabelConductorCrossingGaps(clippedConductor)).toEqual([
+      expect.objectContaining({
+        strokeKind: "conductor",
+        conductorId: "W1",
+        reason: expect.stringMatching(/unsupported clip path/i),
+      }),
+    ]);
+    const conductorRows = evaluateSyntheticSheet(clippedConductor);
+    const conductorDq02 = svgDq02(conductorRows);
+    expect(conductorDq02?.status).toBe("not-measured");
+    expect(conductorDq02?.reason).toMatch(/unsupported clip path/i);
+    expect(conductorDq02?.evidence?.notMeasured).toHaveLength(1);
+    expect(conductorRows.find((row) => row.dq === "DQ-12")?.status).toBe(
+      "infrastructure-error",
+    );
+    expect(
+      conductorRows.some(
+        (row) => row.dq === "DQ-13" && row.status !== "infrastructure-error",
+      ),
+    ).toBe(true);
+
+    const wireIr = {
+      ...EMPTY_IR,
+      ...nativeIr([wire("A", end("X"), end("D"))]),
+    };
+    const endpoints = JSON.stringify(
+      wireIr.wires[0].endpoints.map((ep) => ep.terminal),
+    );
+    const clippedWireAndPlate =
+      `<path data-wire-uid="A" data-endpoints='${endpoints}' d="M 10 40 L 70 40" fill="none" stroke="#344054" stroke-width="0.35" clip-path="url(#missing)"/>` +
+      `<g data-wire-label="A"><rect x="10" y="36" width="20" height="8" fill="white"/><text x="11" y="41" font-size="2.7">A</text></g>`;
+    const withWireLabel = await openSheet(
+      page,
+      leadFixtureSvg({
+        leadPath: "M 40 0 L 40 14",
+        role: "conductor",
+        extraBody: clippedWireAndPlate,
+      }),
+    );
+    const wireLabelDq02 = svgDq02(
+      evaluateSyntheticSheet(withWireLabel, wireIr),
+    );
+    expect(wireLabelDq02?.status).not.toBe("pass");
+    expect(wireLabelDq02?.evidence?.notMeasured).toHaveLength(1);
+    expect(
+      wireLabelSupportAudit(withWireLabel, wireIr).findings,
+    ).toContainEqual(
+      expect.objectContaining({ kind: "wire-label-mask-unmeasurable" }),
+    );
+  });
+
+  it("fails closed locally on an unsupported terminal-label clip without aborting other measurements", async () => {
+    for (const { labelAttrs, defs } of [
+      { labelAttrs: 'clip-path="url(#missing)"', defs: "" },
+      {
+        labelAttrs: 'clip-path="url(#circ-label)"',
+        defs: '<defs><clipPath id="circ-label"><circle cx="15" cy="5" r="8"/></clipPath></defs>',
+      },
+    ]) {
+      const clippedLabel = await openSheet(
+        page,
+        leadFixtureSvg({
+          leadPath: "M 40 0 L 40 14",
+          role: "conductor",
+          labelAttrs,
+          defs,
+        }),
+      );
+      expect(terminalLabelConductorCrossingGaps(clippedLabel)).toEqual([
+        expect.objectContaining({
+          terminalKey: "11",
+          reason: expect.stringMatching(/unsupported clip path/i),
+        }),
+      ]);
+      const labelRows = evaluateSyntheticSheet(clippedLabel);
+      const labelDq02 = labelRows.find(
+        (row) => row.dq === "DQ-02" && row.medium === "svg",
+      );
+      expect(labelDq02?.status).toBe("not-measured");
+      expect(labelDq02?.reason).toMatch(/unsupported clip path/i);
+      expect(labelDq02?.evidence?.notMeasured).toHaveLength(1);
+      expect(
+        labelRows.some(
+          (row) => row.dq === "DQ-13" && row.status !== "infrastructure-error",
+        ),
+      ).toBe(true);
+      expect(
+        labelRows.some(
+          (row) => row.dq === "DQ-14" && row.status !== "infrastructure-error",
+        ),
+      ).toBe(true);
     }
   });
 

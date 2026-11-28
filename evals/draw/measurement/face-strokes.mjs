@@ -56,6 +56,9 @@ export function faceSegments(
 export function sheetWithClearanceGeometry(c, shapes) {
   const { h } = c;
   const frameAudit = c.options.textOnly ? null : h.measureNetLabelFrames(c);
+  const crossingAudit = c.options.textOnly
+    ? null
+    : h.measureTerminalLabelConductorCrossings(c);
   const trunks = c.options.textOnly ? null : h.sourceTrunkFields(c);
   return {
     ...h.trancheSheetFields(c),
@@ -72,7 +75,10 @@ export function sheetWithClearanceGeometry(c, shapes) {
             c,
             h.terminalLabelClearanceMm,
           ),
-          terminalLabelConductorCrossings: h.terminalLabelConductorCrossings(c),
+          terminalLabelConductorCrossings: crossingAudit.crossings,
+          ...(crossingAudit.gaps.length
+            ? { terminalLabelConductorCrossingGaps: crossingAudit.gaps }
+            : {}),
           circuitCaptionClearances: h.circuitCaptionClearances(
             c,
             h.terminalLabelClearanceMm,
