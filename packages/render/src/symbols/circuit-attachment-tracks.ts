@@ -349,9 +349,9 @@ export function assignAttachmentTracks(
 ): AttachmentPlanResult {
   const bounds: AttachmentBox = {
     left: 0,
-    right: input.width,
+    right: Math.max(input.width, roundCoord(input.width)),
     top: 0,
-    bottom: input.height,
+    bottom: Math.max(input.height, roundCoord(input.height)),
   };
   const routable = input.demands.filter((d) => d.routable);
   if (!routable.length)

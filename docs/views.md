@@ -395,7 +395,13 @@ R006 circuit failures name the involved source keys. In `details.circuitGroups`,
 `functionKeys` retains each original selector value and function key (`<uid>/key`
 for UID selectors). The parallel `functionDisplayKeys` resolves known device UIDs
 to designations and otherwise retains the selector value, even with a custom view
-title. Top-to-bottom rooted layout refusals suggest
+title. Circuit contact-attachment routing reserves clear orthogonal tracks per
+physical terminal origin before ELK, preserving fixed terminal coordinates and
+authored labels, keeping at least 0.30 mm dark-ink separation between distinct
+origins and 0.50 mm clearance from terminal label runs, painting local crossing
+knockouts only at isolated perpendicular crossings without notching shared
+commons, and failing closed with contextual `R006` (`details.attachmentCapacity`)
+when no safe track fits. Top-to-bottom rooted layout refusals suggest
 `--layout compact` only after the complete compact export succeeds on the same
 page, including sheet assembly and the packet page-cost bound.
 

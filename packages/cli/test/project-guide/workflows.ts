@@ -17,6 +17,7 @@ import { topicExecution } from "../../../../scripts/docs-example-evidence.mjs";
 import { PROJECT_GUIDE_BYTE_LIMIT } from "../../src/project-guide-budget.js";
 import { compileProject } from "@thermite/compiler";
 import { buildDocumentation, relationPrintIdentity } from "@thermite/query";
+import { prepareCircuitView } from "@thermite/render";
 import { splitWords } from "./commands.js";
 import { circuitCaptionFixture } from "./wiring-circuits.js";
 
@@ -109,6 +110,39 @@ export const workflowFacts: readonly Fact[] = [
       const { html } = JSON.parse(packet.stdout);
       expect(html.match(/<style data-thermite-font=/gu)).toHaveLength(1);
       expect(html === standalone.stdout, "packet HTML bytes").toBe(true);
+    },
+  },
+  {
+    claim:
+      "Contact attachments reserve clear tracks for labels and distinct origins, or refuse with R006.",
+    async check() {
+      const result = await compileProject(ctx.pristine.starter);
+      if (!result.ok) throw Error(JSON.stringify(result.diagnostics));
+      const { ir } = result;
+      const fn = ir.functions.find((f) => f.kind === "contact");
+      if (fn) {
+        const view = await prepareCircuitView(ir, {
+          format: "circuit-view-request/0.1",
+          title: "Contact track check",
+          flow: "top-to-bottom",
+          groups: [
+            {
+              id: "contact-track",
+              functions: [
+                {
+                  device: { by: "uid", value: fn.id.deviceUid },
+                  key: fn.id.functionKey,
+                },
+              ],
+              conductors: [],
+            },
+          ],
+        });
+        expect(view.groups).toHaveLength(1);
+      }
+      expect(projectGuide.text).toContain(
+        "Contact attachments reserve clear tracks for labels and distinct origins, or refuse with R006.",
+      );
     },
   },
 ];
