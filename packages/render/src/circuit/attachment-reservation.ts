@@ -1,5 +1,4 @@
 import type { ElectricalIr, IrFunction } from "@thermite/compiler";
-import { CircuitRenderError } from "../render-error-context.js";
 import {
   attachmentPlanFingerprint,
   collectAttachmentDemands,
@@ -269,21 +268,38 @@ export function reserveContactAttachments(
   }
 }
 
-/** Convert a circuit layout failure (including contact-attachment capacity) into R006. */
-export function circuitLayoutFailureError(
+export interface CircuitLayoutFailureContext {
+  readonly deviceUid?: string;
+  readonly message: string;
+  readonly details: {
+    readonly groupId: string;
+    readonly functionKeys: readonly string[];
+    readonly conductorKeys: readonly string[];
+    readonly attachmentCapacity?: AttachmentCapacityFailure;
+  };
+}
+
+/** Build the message, optional device identity, and structured details for a circuit layout failure. */
+export function circuitLayoutFailureContext(
+  ir: Readonly<ElectricalIr>,
   groupId: string,
   cause: unknown,
-  functionKeys: readonly string[],
-  conductorKeys: readonly string[],
-): CircuitRenderError {
+  fs: readonly IrFunction[],
+  cs: readonly PhysicalConductor[],
+): CircuitLayoutFailureContext {
+  const designationByUid = new Map(
+    ir.devices.map((d) => [d.uid, d.designation]),
+  );
+  const functionKeys = fs.map(
+    (f) =>
+      `${designationByUid.get(f.id.deviceUid) ?? f.id.deviceUid}/${f.id.functionKey}`,
+  );
+  const conductorKeys = cs.map((c) => c.name);
   const message =
     cause instanceof Error ? cause.message : "Circuit layout failed.";
   const capacity =
     cause instanceof AttachmentCapacityError ? cause.failure : undefined;
-  return new CircuitRenderError({
-    code: "R006",
-    root: "packet",
-    reason: "unprintable-layout",
+  return {
     ...(capacity ? { deviceUid: capacity.deviceUid } : {}),
     message: `${message} Selected keys: functions ${functionKeys.join(", ")}; conductors ${conductorKeys.join(", ") || "none"}.`,
     details: {
@@ -292,5 +308,5 @@ export function circuitLayoutFailureError(
       conductorKeys,
       ...(capacity ? { attachmentCapacity: capacity } : {}),
     },
-  });
+  };
 }
