@@ -306,6 +306,28 @@ their dimensions. Relation summaries reserve width from their final printed
 lines and the body/pin minimum, rather than retaining a discarded full caption's
 width. A required caption that cannot fit produces `R006`.
 
+Circuit contact-owner attachments route per physical terminal appearance before
+ELK on fixed terminal coordinates and authored labels. All two-ended attachments
+on a contact owner (including co-owned coils and other functions sharing the
+owner or a physical terminal) are planned and validated together; sharing a
+physical origin with an unrouted interface, winding or motor attachment fails
+closed with `R006`. Each distinct terminal origin gets reserved orthogonal
+tracks (face bands, row-gap channels and outer cross-side margins at 0.90 mm
+nominal track pitch) whose swept mitered stroke polygons
+(`stroke-linecap="butt"`, `stroke-linejoin="miter"`) keep at least 0.30 mm
+visible dark-ink separation between distinct origins (including bend corners),
+at least 0.50 mm clearance from complete terminal-label runs (including `[+N]`
+outside counts), and uninterrupted marks outside each demand's own tip landing.
+Shared physical commons keep continuous unnotched trunks; necessary
+perpendicular crossings between distinct origins paint local butt-ended white
+knockouts only at the crossing's last paint occurrence, never full-route halos.
+Search uses deterministic candidate-attempt, partial-assignment and validation
+budgets. If an owner's body cannot hold its tracks, the renderer tries up to
+three minimal transverse non-pin-moving margin increments before ELK and
+otherwise fails closed with contextual `R006` carrying
+`details.attachmentCapacity` (stage, available vs required tracks/span and
+blocking obstacle classes).
+
 ### Oversized group parts
 
 Packet rendering first prepares and validates the complete group. If its measured width or height cannot fit, it tries smaller selections of whole conductors. Every selected wire, jumper or fully terminated cable core appears once across the parts, with both original terminal endpoints on the same part. Conductors are never cut into invented wire segments. Complete selected functions incident to those conductors may repeat; unconnected selected functions are retained. Selected mechanical gang members and transformer windings with a shared core stay together. Unselected endpoint functions remain real terminal boundaries.

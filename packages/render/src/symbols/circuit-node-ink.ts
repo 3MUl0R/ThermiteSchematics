@@ -1,4 +1,10 @@
 import {
+  attachmentSideForEnd,
+  attachmentTarget,
+  planCoversRow,
+} from "./circuit-attachment-plan.js";
+import type { NodeAttachmentPlan } from "./circuit-attachment-types.js";
+import {
   conversionQualifierSpan,
   interfaceLeadTip,
   interfaceOutlineRect,
@@ -91,20 +97,13 @@ function attachmentSegments(
         (_, i) => i === 0 || i === row.f.terminals.length - 1,
       );
   return ends.flatMap((terminal, j) => {
-    const side = vertical
-      ? j === 0
-        ? "NORTH"
-        : "SOUTH"
-      : j === 0
-        ? "WEST"
-        : "EAST";
+    const endIndex: 0 | 1 = j === 0 ? 0 : 1;
+    const side = attachmentSideForEnd(vertical, endIndex);
     const pin =
       node.pins.find((p) => same(p.terminal, terminal) && p.side === side) ??
       node.pins.find((p) => same(p.terminal, terminal));
     if (!pin) return [];
-    const target = vertical
-      ? { x: c.x, y: c.y + (j === 0 ? -4 : 4) }
-      : { x: c.x + (j === 0 ? -4 : 4), y: c.y };
+    const target = attachmentTarget(c.x, c.y, vertical, endIndex);
     const points = circuitAttachmentPoints(
       pin,
       target,
@@ -151,6 +150,7 @@ export function nodeCaptionSegments(
   centers: readonly CaptionPoint[],
   vertical: boolean,
   oneSided: (f: IrFunction, mark: CircuitMark) => boolean,
+  attachmentPlan?: NodeAttachmentPlan,
 ) {
   const marks = centers.map((c, i) => {
     const row = node.rows[i];
@@ -165,7 +165,15 @@ export function nodeCaptionSegments(
     ...ownerExtraSegments(node, centers, vertical),
     ...interfaceSegments(node, centers, vertical),
   ];
+  const usePlan = Boolean(
+    attachmentPlan && attachmentPlan.variant !== "legacy",
+  );
+  if (usePlan && attachmentPlan) {
+    captionSegments.push(...attachmentPlan.captionSegments);
+    ownerSegments.push(...attachmentPlan.captionSegments);
+  }
   for (const [i, row] of node.rows.entries()) {
+    if (usePlan && attachmentPlan && planCoversRow(attachmentPlan, i)) continue;
     const c = centers[i];
     if (!c) throw Error("Missing caption owner center");
     const segments = attachmentSegments(node, row, c, vertical);

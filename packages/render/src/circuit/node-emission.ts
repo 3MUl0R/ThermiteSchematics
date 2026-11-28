@@ -2,8 +2,15 @@ import { terminalAttachmentStroke } from "../symbols/attachment-stroke.js";
 import { terminalPortAttribute } from "../layout/port-attributes.js";
 import { deviceTagSvg } from "../device-tag-svg.js";
 import { ownedTagText, tagAttributes } from "../device-tag-ownership.js";
-import { TERMINAL_TEXT_SIZE } from "../symbols/circuit-text.js";
-import { LATERAL_PIN_INSET_MM } from "./pin-clearance.js";
+import {
+  attachmentPlanFingerprint,
+  isRoutableContactRow,
+  terminalLabelPlacement,
+} from "../symbols/circuit-attachment-plan.js";
+import {
+  AttachmentCapacityError,
+  type NodeAttachmentPlan,
+} from "../symbols/circuit-attachment-types.js";
 import { nodeCaptionSegments } from "../symbols/circuit-node-ink.js";
 import { type CaptionBox } from "../symbols/circuit-caption.js";
 import {
@@ -48,11 +55,13 @@ export function emitCircuitNode(
   const placed = nodeEmissionPlacement(base);
   emitWindingCore(placed);
   const captionCenters = nodeCaptionCenters(placed);
+  const verifiedPlan = verifyNodeAttachmentPlan(placed, captionCenters);
   const { captionSegments, ownerSegments } = nodeCaptionSegments(
     node,
     captionCenters,
     vertical,
     hooks.oneSidedFunction,
+    verifiedPlan,
   );
   const captionBoxes = nodeCaptionBoxes(placed, captionSegments, ownerSegments);
   const bounds = {
@@ -64,6 +73,7 @@ export function emitCircuitNode(
   const obstacles = strokeBoxes(ownerSegments, 0.4);
   const state = {
     ...placed,
+    attachmentPlan: verifiedPlan,
     captionCenters,
     captionSegments,
     ownerSegments,
@@ -82,6 +92,73 @@ export function emitCircuitNode(
   );
   out.push("</g>");
   return out.join("");
+}
+
+function verifyNodeAttachmentPlan(
+  placed: EmissionPlaced,
+  captionCenters: readonly CaptionCenter[],
+): NodeAttachmentPlan | undefined {
+  const { node, vertical, pinLabel, attachmentWeights } = placed;
+  const plan = node.attachmentPlan;
+  if (!plan) return undefined;
+  if (!node.rows.some(isRoutableContactRow)) return undefined;
+  const pinById = new Map(node.pins.map((p) => [p.id, p]));
+  const expected = attachmentPlanFingerprint({
+    node,
+    centers: captionCenters,
+    vertical,
+    pinLabel: (pin) => {
+      const full = pinById.get(pin.id);
+      return full
+        ? pinLabel(full)
+        : `${pin.label ?? ""}${pin.outside ? ` [+${pin.outside}]` : ""}`;
+    },
+  });
+  if (plan.fingerprint !== expected)
+    throw new AttachmentCapacityError({
+      stage: "body",
+      deviceUid: node.device.uid,
+      designation: node.device.designation,
+      demandIds: plan.demands.map((d) => d.id),
+      terminalKeys: [
+        ...new Set(plan.demands.map((d) => d.terminal.terminalKey)),
+      ],
+      functionKeys: [...new Set(plan.demands.map((d) => d.functionKey))],
+      band: vertical ? "TTB" : "LTR",
+      clearanceMm: 0.302,
+      availableSpanMm: 0,
+      requiredSpanMm: 0,
+      availableTracks: 0,
+      requiredTracks: 0,
+      blockingObstacles: [],
+      reason: `${node.device.designation}: contact attachment plan fingerprint mismatch before emission.`,
+    });
+  if (plan.variant !== "legacy" && attachmentWeights) {
+    for (const route of plan.routes) {
+      const actual = terminalAttachmentStroke(
+        route.demand.pinId,
+        attachmentWeights,
+      );
+      if (actual > route.demand.reservedStrokeMm + 1e-4)
+        throw new AttachmentCapacityError({
+          stage: "body",
+          deviceUid: node.device.uid,
+          designation: node.device.designation,
+          demandIds: [route.demand.id],
+          terminalKeys: [route.demand.terminal.terminalKey],
+          functionKeys: [route.demand.functionKey],
+          band: vertical ? "TTB" : "LTR",
+          clearanceMm: 0.302,
+          availableSpanMm: 0,
+          requiredSpanMm: 0,
+          availableTracks: 0,
+          requiredTracks: 0,
+          blockingObstacles: [],
+          reason: `${node.device.designation}: final stroke ${actual} mm exceeds reserved ${route.demand.reservedStrokeMm} mm for ${route.demand.id}.`,
+        });
+    }
+  }
+  return plan;
 }
 
 function emitTaggedNode(
@@ -273,10 +350,6 @@ function splitNorthPinNeedsPeerLane(p: Pin, state: EmissionBase): boolean {
   );
 }
 
-function northPinBaselineY(p: Pin, state: EmissionBase): number {
-  return splitNorthPinNeedsPeerLane(p, state) ? 3.8 : 6;
-}
-
 function nodeCaptionBoxes(
   state: EmissionPlaced,
   captionSegments: EmissionState["captionSegments"],
@@ -287,23 +360,15 @@ function nodeCaptionBoxes(
   const captionBoxes: CaptionBox[] = [
     ...node.pins
       .filter((p) => !p.omitLabel)
-      .map((p) =>
-        box(
+      .map((p) => {
+        const placed = terminalLabelPlacement(
+          node,
+          p,
           pinLabel(p),
-          p.side === "WEST"
-            ? 1.5
-            : p.side === "EAST"
-              ? node.width - 1.5
-              : p.x + 1,
-          p.side === "WEST" || p.side === "EAST"
-            ? p.y - 1.5
-            : p.side === "NORTH"
-              ? northPinBaselineY(p, state)
-              : node.height - 1.5,
-          TERMINAL_TEXT_SIZE,
-          p.side === "EAST" ? "end" : "start",
-        ),
-      ),
+          splitNorthPinNeedsPeerLane(p, state),
+        );
+        return box(placed.text, placed.x, placed.y, placed.size, placed.anchor);
+      }),
     ...node.rows.flatMap((row) =>
       rowInBodyTexts(row, state).map((t) =>
         box(t.value, t.x, t.y, t.size, t.anchor),
@@ -455,42 +520,15 @@ function emitNodePin(p: Pin, state: EmissionState) {
     circuitTerminal(p.x, p.y, false),
   );
   if (!p.omitLabel) {
-    const label = pinLabel(p);
-    if (p.side === "WEST")
-      out.push(
-        text(
-          "body",
-          LATERAL_PIN_INSET_MM,
-          p.y - LATERAL_PIN_INSET_MM,
-          label,
-          TERMINAL_TEXT_SIZE,
-        ),
-      );
-    else if (p.side === "EAST")
-      out.push(
-        text(
-          "body",
-          node.width - LATERAL_PIN_INSET_MM,
-          p.y - LATERAL_PIN_INSET_MM,
-          label,
-          TERMINAL_TEXT_SIZE,
-          "end",
-        ),
-      );
-    else if (p.side === "NORTH")
-      out.push(
-        text(
-          "body",
-          p.x + 1,
-          northPinBaselineY(p, state),
-          label,
-          TERMINAL_TEXT_SIZE,
-        ),
-      );
-    else
-      out.push(
-        text("body", p.x + 1, node.height - 1.5, label, TERMINAL_TEXT_SIZE),
-      );
+    const placed = terminalLabelPlacement(
+      node,
+      p,
+      pinLabel(p),
+      splitNorthPinNeedsPeerLane(p, state),
+    );
+    out.push(
+      text("body", placed.x, placed.y, placed.text, placed.size, placed.anchor),
+    );
   }
   if (p.outside)
     out.push(

@@ -375,17 +375,10 @@ describe("terminal-label conductor and lead crossing measurement (#667)", () => 
     }
   });
 
-  it("reports the open #667 terminal-lead crossing on dev top-to-bottom changeover relay fixtures (NORTH and SOUTH commons)", async () => {
-    // Open known renderer defect (#667): on dev, the top-to-bottom changeover
-    // common terminal lead crosses its own "11 [+1]" label run. This test pins
-    // that the 5.58 checker detects and surfaces the crossing in DQ-02 until
-    // the renderer routing fix lands.
-    const expectedFinding = expect.objectContaining({
-      kind: "terminal-label-conductor-crossing",
-      terminalKey: "11",
-      text: "11 [+1]",
-      strokeKind: "terminal-lead",
-    });
+  it("keeps rendered top-to-bottom changeover relay fixtures clear of terminal-lead label crossings (NORTH and SOUTH commons)", async () => {
+    // Verified #667 fix: contact-attachment track routing routes the common
+    // lead clear of its own "11 [+1]" terminal label run on both NORTH and
+    // SOUTH faces, leaving zero DQ-02 terminal-label conductor crossings.
     for (const southCommon of [false, true]) {
       const ir = await syntheticChangeoverProject(southCommon);
       const rendered = await renderSchematicPacket(ir, CHANGEOVER_TTB_REQUEST);
@@ -394,7 +387,7 @@ describe("terminal-label conductor and lead crossing measurement (#667)", () => 
       expect(rendered.value.sheets).toHaveLength(1);
       for (const sheet of rendered.value.sheets) {
         const g = await openSheet(page, embedPrintableFont(sheet.svg));
-        expect(terminalLabelConductorFindings(g)).toEqual([expectedFinding]);
+        expect(terminalLabelConductorFindings(g)).toEqual([]);
         const dq02 = evaluateSheet(
           { id: "synth-ttb", flow: "top-to-bottom" },
           sheet,
@@ -410,7 +403,7 @@ describe("terminal-label conductor and lead crossing measurement (#667)", () => 
         const crossingFindings = (dq02?.evidence?.findings ?? []).filter(
           (f) => f.kind === "terminal-label-conductor-crossing",
         );
-        expect(crossingFindings).toEqual([expectedFinding]);
+        expect(crossingFindings).toEqual([]);
       }
     }
   });

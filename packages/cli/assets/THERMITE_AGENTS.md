@@ -28,7 +28,7 @@ Read every applicable topic before acting: `thermite guide modeling` before sour
 
 Before extending a starter, run `thermite guide agent-requests` and follow **Extend a starter**. Guard existing files from inspection through dry-run and apply, including any undo. Never use git checkout or rm to undo an edit to a registered source.
 
-Electrical JSON is authoritative. PDF/SVG/HTML are generated. Never hand-author geometry, infer repairs or suppress diagnostics. Functions never automatically join physical nets.
+Electrical JSON is authoritative. PDF/SVG/HTML are generated. Never hand-author geometry, infer repairs or suppress diagnostics. Functions never automatically join physical nets. Contact attachments reserve clear tracks for labels and distinct origins, or refuse with R006.
 
 Invent no unstated pins, wire gauge/color, ratings, spares or title/revision data. Mark terminals unused
 or deferred only with explicit user intent. After library edits, run `thermite lock .`
