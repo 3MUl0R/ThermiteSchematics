@@ -17,7 +17,7 @@ import { topicExecution } from "../../../../scripts/docs-example-evidence.mjs";
 import { PROJECT_GUIDE_BYTE_LIMIT } from "../../src/project-guide-budget.js";
 import { compileProject } from "@thermite/compiler";
 import { buildDocumentation, relationPrintIdentity } from "@thermite/query";
-import { prepareCircuitView } from "@thermite/render";
+import { renderSchematicPacket } from "@thermite/render";
 import { splitWords } from "./commands.js";
 import { circuitCaptionFixture } from "./wiring-circuits.js";
 
@@ -116,30 +116,40 @@ export const workflowFacts: readonly Fact[] = [
     claim:
       "Contact attachments reserve clear tracks for labels and distinct origins, or refuse with R006.",
     async check() {
-      const result = await compileProject(ctx.pristine.starter);
+      const result = await compileProject(
+        join(repositoryRoot, "examples/motor-starter"),
+      );
       if (!result.ok) throw Error(JSON.stringify(result.diagnostics));
       const { ir } = result;
       const fn = ir.functions.find((f) => f.kind === "contact");
-      if (fn) {
-        const view = await prepareCircuitView(ir, {
-          format: "circuit-view-request/0.1",
-          title: "Contact track check",
-          flow: "top-to-bottom",
-          groups: [
-            {
-              id: "contact-track",
-              functions: [
-                {
-                  device: { by: "uid", value: fn.id.deviceUid },
-                  key: fn.id.functionKey,
-                },
-              ],
-              conductors: [],
-            },
-          ],
-        });
-        expect(view.groups).toHaveLength(1);
-      }
+      if (!fn) throw Error("motor-starter example has no contact function");
+      const packet = await renderSchematicPacket(ir, {
+        format: "schematic-packet-request/0.1",
+        views: [
+          {
+            format: "circuit-view-request/0.1",
+            title: "Contact track check",
+            flow: "top-to-bottom",
+            groups: [
+              {
+                id: "contact-track",
+                functions: [
+                  {
+                    device: { by: "uid", value: fn.id.deviceUid },
+                    key: fn.id.functionKey,
+                  },
+                ],
+                conductors: [],
+              },
+            ],
+          },
+        ],
+      });
+      if (!packet.ok) throw Error(JSON.stringify(packet.error));
+      expect(packet.value.sheets).toHaveLength(1);
+      expect(packet.value.sheets[0]?.svg).toContain(
+        "data-terminal-attachment=",
+      );
       expect(projectGuide.text).toContain(
         "Contact attachments reserve clear tracks for labels and distinct origins, or refuse with R006.",
       );

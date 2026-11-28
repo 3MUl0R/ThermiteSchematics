@@ -23,18 +23,11 @@
       "codes": ["R006"]
     },
     {
-      "id": "packages/render/src/circuit.ts:draw:factory-call:1",
-      "path": "packages/render/src/circuit.ts",
-      "owner": "draw",
-      "kind": "factory-call",
-      "factory": "packages/render/src/circuit.ts:layoutGroup",
-      "codes": ["R006"]
-    },
-    {
-      "id": "packages/render/src/circuit.ts:layoutGroup:constructor:1",
+      "id": "packages/render/src/circuit.ts:layoutGroup:factory-call:1",
       "path": "packages/render/src/circuit.ts",
       "owner": "layoutGroup",
-      "kind": "constructor",
+      "kind": "factory-call",
+      "factory": "packages/render/src/circuit/attachment-reservation.ts:circuitLayoutFailureError",
       "codes": ["R006"]
     },
     {
@@ -77,11 +70,10 @@
       "codes": ["R001", "R002", "R003", "R004", "R005"]
     },
     {
-      "id": "packages/render/src/circuit.ts:prepareCircuitView:factory-call:2",
-      "path": "packages/render/src/circuit.ts",
-      "owner": "prepareCircuitView",
-      "kind": "factory-call",
-      "factory": "packages/render/src/circuit.ts:layoutGroup",
+      "id": "packages/render/src/circuit/attachment-reservation.ts:circuitLayoutFailureError:constructor:1",
+      "path": "packages/render/src/circuit/attachment-reservation.ts",
+      "owner": "circuitLayoutFailureError",
+      "kind": "constructor",
       "codes": ["R006"]
     },
     {
@@ -1816,6 +1808,10 @@
     "packages/render/src/circuit.ts": {
       "category": "public-boundary"
     },
+    "packages/render/src/circuit/attachment-reservation.ts": {
+      "category": "public-boundary",
+      "facts": "Converts circuit layout and contact-attachment capacity failures into R006 carrying groupId, selected function/conductor keys, and (for attachment capacity failures) deviceUid and details.attachmentCapacity; public packet circuitDrafts preserves these details."
+    },
     "packages/render/src/device-legend.ts": {
       "category": "packet-budget"
     },
@@ -2063,18 +2059,11 @@
       "codes": ["R006"]
     },
     {
-      "id": "packages/render/src/circuit.ts:draw:factory-call:1",
-      "path": "packages/render/src/circuit.ts",
-      "owner": "draw",
-      "kind": "factory-call",
-      "factory": "packages/render/src/circuit.ts:layoutGroup",
-      "codes": ["R006"]
-    },
-    {
-      "id": "packages/render/src/circuit.ts:layoutGroup:constructor:1",
+      "id": "packages/render/src/circuit.ts:layoutGroup:factory-call:1",
       "path": "packages/render/src/circuit.ts",
       "owner": "layoutGroup",
-      "kind": "constructor",
+      "kind": "factory-call",
+      "factory": "packages/render/src/circuit/attachment-reservation.ts:circuitLayoutFailureError",
       "codes": ["R006"]
     },
     {
@@ -2109,11 +2098,10 @@
       "codes": ["R006"]
     },
     {
-      "id": "packages/render/src/circuit.ts:prepareCircuitView:factory-call:1",
-      "path": "packages/render/src/circuit.ts",
-      "owner": "prepareCircuitView",
-      "kind": "factory-call",
-      "factory": "packages/render/src/circuit.ts:layoutGroup",
+      "id": "packages/render/src/circuit/attachment-reservation.ts:circuitLayoutFailureError:constructor:1",
+      "path": "packages/render/src/circuit/attachment-reservation.ts",
+      "owner": "circuitLayoutFailureError",
+      "kind": "constructor",
       "codes": ["R006"]
     },
     {
