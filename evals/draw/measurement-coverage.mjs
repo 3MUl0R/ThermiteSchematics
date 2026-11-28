@@ -1,3 +1,4 @@
+import { terminalLabelConductorCrossingGaps } from "./caption-mark-clearance.mjs";
 import { netOwnershipGaps } from "./net-label-oracle.mjs";
 const sheetObservation = (rows, dq, sheet) =>
   rows.find((r) =>
@@ -5,6 +6,7 @@ const sheetObservation = (rows, dq, sheet) =>
   );
 export function measurementCoverage(rows, g, wireAudit, sheet, ir) {
   for (const [dq, gaps] of [
+    ["DQ-02", terminalLabelConductorCrossingGaps(g)],
     ["DQ-17", netOwnershipGaps(g, ir)],
     [
       "DQ-19",
