@@ -100,6 +100,7 @@ export interface AttachmentObstacle {
   readonly allowedDemandIds?: readonly string[];
   readonly allowedOriginKey?: string;
   readonly allowedNetId?: string;
+  readonly markOwner?: "contact" | "source";
 }
 
 export type AttachmentSearchBudgetKind =

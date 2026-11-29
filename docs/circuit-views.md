@@ -313,19 +313,26 @@ owner or a physical terminal) are planned and validated together. Only rows that
 actually paint conflicting attachment or conductor ink at the shared physical
 origin (such as overlapping motor or winding leads) reserve a blocking obstacle
 and fail closed with `R006`; non-painting rows (such as generic input channels
-and interface marks) and same-origin, same-net source stubs that clear the mark
-landing zone do not block. Each distinct terminal origin gets reserved orthogonal
-tracks (face bands, row-gap channels and outer cross-side margins at 0.90 mm
-nominal track pitch) whose swept mitered stroke polygons
-(`stroke-linecap="butt"`, `stroke-linejoin="miter"`) keep at least 0.30 mm
-visible dark-ink separation between distinct origins (including bend corners),
-at least 0.50 mm clearance from complete terminal-label runs (including `[+N]`
-outside counts), and uninterrupted marks outside each demand's own tip landing.
-Shared physical commons keep continuous unnotched trunks; necessary
-perpendicular crossings between distinct origins paint local butt-ended white
-knockouts only at the crossing's last paint occurrence, never full-route halos.
-Search uses deterministic candidate-attempt, partial-assignment and validation
-budgets, and `search-limit` diagnostics name the budget actually exhausted
+and interface marks) do not block. Same-origin, same-net source stubs are
+permitted to coincide with a contact lead only when both the stub and the source
+row's complete painted mark geometry (across all `circuitSymbols` variants:
+`source`, `dc-output`, and `winding`) clear every contact's protected catalog
+ink and routed attachments by at least the 0.30 mm visible gap; conflicting
+specialized source marks (such as stretched `dc-output` conversion boundaries or
+overlapping `winding` paths) fail closed with contextual `R006`. Each distinct
+terminal origin gets reserved orthogonal tracks (face bands, row-gap channels
+and outer cross-side margins at 0.90 mm nominal track pitch) whose swept mitered
+stroke polygons (`stroke-linecap="butt"`, `stroke-linejoin="miter"`) keep at
+least 0.30 mm visible dark-ink separation between distinct origins (including
+bend corners), at least 0.50 mm clearance from complete terminal-label runs
+(including `[+N]` outside counts), and uninterrupted marks outside each demand's
+own tip landing. Shared physical commons keep continuous unnotched trunks;
+necessary perpendicular crossings between distinct origins paint local
+butt-ended white knockouts only at the crossing's last paint occurrence, never
+full-route halos. Search uses deterministic candidate-attempt,
+partial-assignment and validation budgets with spatial obstacle indexing,
+pairwise compatibility caching and forward-checking domain pruning, and
+`search-limit` diagnostics name the budget actually exhausted
 (`details.attachmentCapacity.exhaustedBudget`) with its configured limit. If an
 owner's body cannot hold its tracks, the renderer tries up to three minimal
 transverse non-pin-moving margin increments before ELK and otherwise fails

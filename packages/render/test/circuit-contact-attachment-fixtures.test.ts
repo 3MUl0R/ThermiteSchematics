@@ -378,4 +378,49 @@ describe("contact-attachment acceptance fixtures", () => {
       }
     }
   });
+
+  it("handles every source circuitSymbols variant (source, dc-output, winding) safely in both flows (#672)", async () => {
+    const variants: readonly {
+      readonly mark: "source" | "dc-output" | "winding";
+      readonly expectOk: boolean;
+    }[] = [
+      { mark: "source", expectOk: true },
+      { mark: "dc-output", expectOk: false },
+      { mark: "winding", expectOk: false },
+    ];
+    for (const { mark, expectOk } of variants) {
+      for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+        const f = await compileTracked({
+          name: `shared-a1-src-${mark}-${flow}`,
+          symbol: "thermite:io-module",
+          circuitSymbols: { src: mark },
+          rows: [{ key: "c", state: "open", terminals: ["A1", "14"] }],
+          extraFunctions: [
+            { key: "src", kind: "source", terminals: ["A1", "X2"] },
+          ],
+          flow,
+          layout: "compact",
+          page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+        });
+        const res = await renderSchematicPacket(f.ir, f.request);
+        expect(res.ok, `${mark}/${flow}`).toBe(expectOk);
+        if (expectOk && res.ok) {
+          expect(res.value.sheets).toHaveLength(1);
+          expect(
+            attachmentPaths(res.value.sheets[0]?.svg ?? ""),
+            `${mark}/${flow}`,
+          ).toHaveLength(2);
+        } else if (!res.ok) {
+          expect(res.error.code, `${mark}/${flow}`).toBe("R006");
+          expect(res.error.reason, `${mark}/${flow}`).toBe(
+            "unprintable-layout",
+          );
+          expect(
+            res.error.details?.attachmentCapacity,
+            `${mark}/${flow}`,
+          ).toBeDefined();
+        }
+      }
+    }
+  });
 });

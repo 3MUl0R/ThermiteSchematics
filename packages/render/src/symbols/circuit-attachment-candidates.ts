@@ -7,10 +7,16 @@ import type {
 import type { AttachmentBands } from "./circuit-attachment-bands.js";
 import {
   buildRouteOccurrences,
+  deduplicateOriginOccurrences,
   routeClearsPreparedObstacles,
+  type ObstacleGrid,
   type PreparedObstacle,
   type SegmentOccurrence,
 } from "./circuit-attachment-clearance.js";
+import {
+  deduplicateVertices,
+  unionBoxes,
+} from "./circuit-attachment-spatial.js";
 import {
   canonicalizeOrthogonalPath,
   fromUV,
@@ -32,6 +38,8 @@ export interface CandidateTree {
   readonly originKey: string;
   readonly routes: readonly PlannedDemandRoute[];
   readonly occurrences: readonly SegmentOccurrence[];
+  readonly uniqueOccurrences: readonly SegmentOccurrence[];
+  readonly bbox: AttachmentBox;
   readonly vertices: readonly AttachmentPoint[];
   readonly bends: number;
   readonly length: number;
@@ -41,6 +49,7 @@ export interface CandidateTree {
 export interface CandidateContext {
   readonly bands: AttachmentBands;
   readonly preparedObstacles: readonly PreparedObstacle[];
+  readonly obstacleGrid?: ObstacleGrid;
   readonly bounds: AttachmentBox;
   readonly vertical: boolean;
   readonly budget: number;
@@ -94,6 +103,8 @@ function makeValidRoute(
     ctx.preparedObstacles,
     demand,
     ctx.vertical,
+    undefined,
+    ctx.obstacleGrid,
   );
   if (err) return undefined;
   return { demand, points, legacySafe: false };
@@ -119,11 +130,15 @@ function buildCandidateTree(
   const tieKey = routes
     .map((r) => r.points.map((p) => `${p.x},${p.y}`).join(";"))
     .join("|");
+  const occurrences = buildRouteOccurrences(routes, false);
+  const uniqueOccurrences = deduplicateOriginOccurrences(occurrences);
   return {
     originKey,
     routes,
-    occurrences: buildRouteOccurrences(routes, false),
-    vertices,
+    occurrences,
+    uniqueOccurrences,
+    bbox: unionBoxes(uniqueOccurrences.map((o) => o.sweptBox)),
+    vertices: deduplicateVertices(vertices),
     bends,
     length: Math.round(length * 1000) / 1000,
     tieKey,

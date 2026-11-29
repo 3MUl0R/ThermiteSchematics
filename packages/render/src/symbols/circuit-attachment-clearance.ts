@@ -20,12 +20,35 @@ import {
   pointToSegmentDistance,
   polylineSegments,
   roundPoint,
-  segmentBoundingBox,
   segmentLength,
   segmentToBoxDistance,
   sweptOrthogonalSegmentBox,
   toUV,
 } from "./circuit-attachment-geometry.js";
+import {
+  boxesOverlap,
+  buildObstacleGrid,
+  findSourceContactMarkConflict,
+  groupOccurrencesByOrigin,
+  prepareObstacles,
+  queryObstacleGrid,
+  type ObstacleGrid,
+  type OriginOccurrenceGroup,
+  type PreparedObstacle,
+  type SegmentOccurrence,
+} from "./circuit-attachment-spatial.js";
+
+export {
+  buildObstacleGrid,
+  deduplicateOriginOccurrences,
+  findSourceContactMarkConflict,
+  prepareObstacles,
+  queryObstacleGrid,
+  type ObstacleGrid,
+  type OriginOccurrenceGroup,
+  type PreparedObstacle,
+  type SegmentOccurrence,
+} from "./circuit-attachment-spatial.js";
 
 const TOL = 1e-5;
 const KNOCKOUT_OVERLAP_PAD_MM = 0.03;
@@ -38,47 +61,6 @@ function consumeValidationOp(budget?: ValidationBudgetCounter): boolean {
     return false;
   }
   return true;
-}
-
-export interface SegmentOccurrence {
-  readonly route: PlannedDemandRoute;
-  readonly demand: AttachmentDemand;
-  readonly segment: AttachmentSegment;
-  readonly segIndex: number;
-  readonly halfStrokeMm: number;
-  readonly sweptBox: AttachmentBox;
-}
-
-export interface PreparedObstacle {
-  readonly obstacle: AttachmentObstacle;
-  readonly padMm: number;
-  readonly expandedBox: AttachmentBox;
-}
-
-export function prepareObstacles(
-  obstacles: readonly AttachmentObstacle[],
-): PreparedObstacle[] {
-  const out: PreparedObstacle[] = [];
-  for (const obstacle of obstacles) {
-    const padMm = obstacle.halfStrokeMm + obstacle.clearanceMm;
-    const base = obstacle.box
-      ? obstacle.box
-      : obstacle.segment
-        ? segmentBoundingBox(obstacle.segment, 0)
-        : undefined;
-    if (!base) continue;
-    out.push({
-      obstacle,
-      padMm,
-      expandedBox: {
-        left: base.left - padMm,
-        right: base.right + padMm,
-        top: base.top - padMm,
-        bottom: base.bottom + padMm,
-      },
-    });
-  }
-  return out;
 }
 
 export interface CrossingPlanResult {
@@ -187,15 +169,6 @@ export function segmentClearsObstacle(
   return true;
 }
 
-function boxesOverlap(a: AttachmentBox, b: AttachmentBox): boolean {
-  return (
-    a.left <= b.right + TOL &&
-    a.right >= b.left - TOL &&
-    a.top <= b.bottom + TOL &&
-    a.bottom >= b.top - TOL
-  );
-}
-
 export function routeClearsPreparedObstacles(
   points: readonly AttachmentPoint[],
   halfStrokeMm: number,
@@ -203,6 +176,7 @@ export function routeClearsPreparedObstacles(
   demand: AttachmentDemand,
   vertical: boolean,
   budget?: ValidationBudgetCounter,
+  grid?: ObstacleGrid,
 ): string | undefined {
   const segs = polylineSegments(points);
   for (let i = 0; i < segs.length; i++) {
@@ -214,7 +188,8 @@ export function routeClearsPreparedObstacles(
       i > 0,
       i < segs.length - 1,
     );
-    for (const p of prepared) {
+    const candidates = grid ? queryObstacleGrid(grid, box, 0) : prepared;
+    for (const p of candidates) {
       if (!consumeValidationOp(budget)) return "Validation budget exhausted";
       if (!boxesOverlap(box, p.expandedBox)) continue;
       if (
@@ -293,16 +268,14 @@ function treeVerticesByOrigin(
 }
 
 function maxPaintOrderAtPoint(
-  occurrences: readonly SegmentOccurrence[],
-  originKey: string,
+  originOccs: readonly SegmentOccurrence[],
   pt: AttachmentPoint,
   horizontal: boolean,
   budget?: ValidationBudgetCounter,
 ): { order: number; occ: SegmentOccurrence } | undefined {
   let best: { order: number; occ: SegmentOccurrence } | undefined;
-  for (const occ of occurrences) {
+  for (const occ of originOccs) {
     if (!consumeValidationOp(budget)) return undefined;
-    if (occ.demand.originKey !== originKey) continue;
     if (isHorizontalSegment(occ.segment) !== horizontal) continue;
     if (pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) > 0.002)
       continue;
@@ -359,11 +332,16 @@ function buildKnockout(
   };
 }
 
+interface CrossingEnv {
+  readonly groups: readonly OriginOccurrenceGroup[];
+  readonly byOrigin: ReadonlyMap<string, readonly SegmentOccurrence[]>;
+  readonly vertices: ReadonlyMap<string, readonly AttachmentPoint[]>;
+  readonly obstacleGrid: ObstacleGrid;
+}
+
 function knockoutClearsEnvironment(
   crossing: AttachmentCrossing,
-  occurrences: readonly SegmentOccurrence[],
-  vertices: ReadonlyMap<string, readonly AttachmentPoint[]>,
-  obstacles: readonly AttachmentObstacle[],
+  env: CrossingEnv,
   budget?: ValidationBudgetCounter,
 ): string | undefined {
   const { point: pt, knockoutBox, knockoutWidthMm } = crossing;
@@ -374,30 +352,43 @@ function knockoutClearsEnvironment(
       (key === crossing.overOriginKey
         ? KNOCKOUT_OVERLAP_PAD_MM
         : ATTACHMENT_EFFECTIVE_GAP_MM);
-    for (const v of vertices.get(key) ?? []) {
+    for (const v of env.vertices.get(key) ?? []) {
       if (!consumeValidationOp(budget)) return "Validation budget exhausted";
       if (Math.hypot(v.x - pt.x, v.y - pt.y) < minDist - TOL)
         return `Crossing at (${pt.x},${pt.y}) too close to bend/tee/endpoint of ${key}`;
     }
   }
-  for (const occ of occurrences) {
+  for (const group of env.groups) {
     if (!consumeValidationOp(budget)) return "Validation budget exhausted";
-    const isOverCollinear =
-      occ.demand.originKey === crossing.overOriginKey &&
-      isHorizontalSegment(occ.segment) === overHoriz &&
-      pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) <= 0.002;
-    const isUnderCollinear =
-      occ.demand.originKey === crossing.underOriginKey &&
-      isHorizontalSegment(occ.segment) !== overHoriz &&
-      pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) <= 0.002;
-    if (isOverCollinear || isUnderCollinear) continue;
     if (
-      boxToBoxDistance(occ.sweptBox, knockoutBox) <
+      boxToBoxDistance(group.bbox, knockoutBox) >=
       KNOCKOUT_CLEARANCE_MM - TOL
     )
-      return `Crossing knockout at (${pt.x},${pt.y}) clips ${occ.demand.id}`;
+      continue;
+    for (const occ of group.occurrences) {
+      if (!consumeValidationOp(budget)) return "Validation budget exhausted";
+      const isOverCollinear =
+        occ.demand.originKey === crossing.overOriginKey &&
+        isHorizontalSegment(occ.segment) === overHoriz &&
+        pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) <= 0.002;
+      const isUnderCollinear =
+        occ.demand.originKey === crossing.underOriginKey &&
+        isHorizontalSegment(occ.segment) !== overHoriz &&
+        pointToSegmentDistance(pt, occ.segment[0], occ.segment[1]) <= 0.002;
+      if (isOverCollinear || isUnderCollinear) continue;
+      if (
+        boxToBoxDistance(occ.sweptBox, knockoutBox) <
+        KNOCKOUT_CLEARANCE_MM - TOL
+      )
+        return `Crossing knockout at (${pt.x},${pt.y}) clips ${occ.demand.id}`;
+    }
   }
-  for (const obs of obstacles) {
+  const nearObs = queryObstacleGrid(
+    env.obstacleGrid,
+    knockoutBox,
+    KNOCKOUT_CLEARANCE_MM,
+  );
+  for (const { obstacle: obs } of nearObs) {
     if (!consumeValidationOp(budget)) return "Validation budget exhausted";
     const pad =
       obs.kind === "terminal-label" || obs.kind === "row-text"
@@ -418,21 +409,19 @@ function buildCrossingRecord(
   a: SegmentOccurrence,
   b: SegmentOccurrence,
   rpt: AttachmentPoint,
-  occurrences: readonly SegmentOccurrence[],
+  byOrigin: ReadonlyMap<string, readonly SegmentOccurrence[]>,
   violations: string[],
   budget?: ValidationBudgetCounter,
 ): AttachmentCrossing | undefined {
   const lastA = maxPaintOrderAtPoint(
-    occurrences,
-    a.demand.originKey,
+    byOrigin.get(a.demand.originKey) ?? [],
     rpt,
     isHorizontalSegment(a.segment),
     budget,
   );
   if (budget?.hit) return undefined;
   const lastB = maxPaintOrderAtPoint(
-    occurrences,
-    b.demand.originKey,
+    byOrigin.get(b.demand.originKey) ?? [],
     rpt,
     isHorizontalSegment(b.segment),
     budget,
@@ -465,9 +454,7 @@ function buildCrossingRecord(
 function resolvePairCrossing(
   a: SegmentOccurrence,
   b: SegmentOccurrence,
-  occurrences: readonly SegmentOccurrence[],
-  vertices: ReadonlyMap<string, readonly AttachmentPoint[]>,
-  obstacles: readonly AttachmentObstacle[],
+  env: CrossingEnv,
   seen: Map<string, AttachmentCrossing>,
   violations: string[],
   budget?: ValidationBudgetCounter,
@@ -493,18 +480,12 @@ function resolvePairCrossing(
     a,
     b,
     rpt,
-    occurrences,
+    env.byOrigin,
     violations,
     budget,
   );
   if (!crossing || budget?.hit) return;
-  const envError = knockoutClearsEnvironment(
-    crossing,
-    occurrences,
-    vertices,
-    obstacles,
-    budget,
-  );
+  const envError = knockoutClearsEnvironment(crossing, env, budget);
   if (budget?.hit) return;
   if (envError) violations.push(envError);
   seen.set(key, crossing);
@@ -515,27 +496,37 @@ export function planAttachmentCrossings(
   routes: readonly PlannedDemandRoute[],
   obstacles: readonly AttachmentObstacle[],
   budget?: ValidationBudgetCounter,
+  obstacleGrid?: ObstacleGrid,
 ): CrossingPlanResult {
-  const occurrences = buildRouteOccurrences(routes, false);
-  const vertices = treeVerticesByOrigin(routes);
+  const groups = groupOccurrencesByOrigin(buildRouteOccurrences(routes, false));
+  const byOrigin = new Map(groups.map((g) => [g.originKey, g.occurrences]));
+  const env: CrossingEnv = {
+    groups,
+    byOrigin,
+    vertices: treeVerticesByOrigin(routes),
+    obstacleGrid:
+      obstacleGrid ?? buildObstacleGrid(prepareObstacles(obstacles)),
+  };
   const seen = new Map<string, AttachmentCrossing>();
   const violations: string[] = [];
-  for (let i = 0; i < occurrences.length && !budget?.hit; i++) {
-    const a = occurrences[i];
-    if (!a) continue;
-    for (let j = i + 1; j < occurrences.length && !budget?.hit; j++) {
-      const b = occurrences[j];
-      if (!b || a.demand.originKey === b.demand.originKey) continue;
-      resolvePairCrossing(
-        a,
-        b,
-        occurrences,
-        vertices,
-        obstacles,
-        seen,
-        violations,
-        budget,
-      );
+  for (let i = 0; i < groups.length && !budget?.hit; i++) {
+    const ga = groups[i];
+    if (!ga) continue;
+    for (let j = i + 1; j < groups.length && !budget?.hit; j++) {
+      const gb = groups[j];
+      if (!gb) continue;
+      if (!consumeValidationOp(budget)) break;
+      if (
+        boxToBoxDistance(ga.bbox, gb.bbox) >=
+        ATTACHMENT_EFFECTIVE_GAP_MM - TOL
+      )
+        continue;
+      for (const a of ga.occurrences) {
+        for (const b of gb.occurrences) {
+          if (budget?.hit) break;
+          resolvePairCrossing(a, b, env, seen, violations, budget);
+        }
+      }
     }
   }
   if (budget?.hit) return { ok: false, crossings: [], violations };
@@ -592,27 +583,33 @@ function knockoutsClearEachOther(
 
 /** Incrementally validate new crossings when adding one complete origin group during search. */
 export function validateIncrementalOriginCrossings(params: {
-  readonly candOccs: readonly SegmentOccurrence[];
-  readonly candOriginKey: string;
+  readonly candGroup: OriginOccurrenceGroup;
   readonly candVertices: readonly AttachmentPoint[];
-  readonly placedOccs: readonly SegmentOccurrence[];
+  readonly placedGroups: readonly OriginOccurrenceGroup[];
   readonly placedVertices: ReadonlyMap<string, readonly AttachmentPoint[]>;
   readonly placedCrossings: readonly AttachmentCrossing[];
-  readonly obstacles: readonly AttachmentObstacle[];
+  readonly crossingOrigins?: ReadonlySet<string>;
+  readonly obstacleGrid: ObstacleGrid;
   readonly budget: ValidationBudgetCounter;
 }): readonly AttachmentCrossing[] | undefined {
   const {
-    candOccs,
-    candOriginKey,
+    candGroup,
     candVertices,
-    placedOccs,
+    placedGroups,
     placedVertices,
     placedCrossings,
-    obstacles,
+    crossingOrigins,
+    obstacleGrid,
     budget,
   } = params;
   for (const existing of placedCrossings) {
-    for (const occ of candOccs) {
+    if (!consumeValidationOp(budget)) return undefined;
+    if (
+      boxToBoxDistance(candGroup.bbox, existing.knockoutBox) >=
+      KNOCKOUT_CLEARANCE_MM - TOL
+    )
+      continue;
+    for (const occ of candGroup.occurrences) {
       if (!consumeValidationOp(budget)) return undefined;
       if (
         boxToBoxDistance(occ.sweptBox, existing.knockoutBox) <
@@ -621,24 +618,32 @@ export function validateIncrementalOriginCrossings(params: {
         return undefined;
     }
   }
-  const allOccs = [...placedOccs, ...candOccs];
+  if (crossingOrigins && crossingOrigins.size === 0) return [];
+  const allGroups = [...placedGroups, candGroup];
+  const byOrigin = new Map(allGroups.map((g) => [g.originKey, g.occurrences]));
   const allVerts = new Map(placedVertices);
-  allVerts.set(candOriginKey, candVertices);
+  allVerts.set(candGroup.originKey, candVertices);
+  const env: CrossingEnv = {
+    groups: allGroups,
+    byOrigin,
+    vertices: allVerts,
+    obstacleGrid,
+  };
   const seen = new Map<string, AttachmentCrossing>();
   const violations: string[] = [];
-  for (const a of candOccs) {
-    for (const b of placedOccs) {
-      resolvePairCrossing(
-        a,
-        b,
-        allOccs,
-        allVerts,
-        obstacles,
-        seen,
-        violations,
-        budget,
-      );
-      if (budget.hit || violations.length) return undefined;
+  for (const placed of placedGroups) {
+    if (crossingOrigins && !crossingOrigins.has(placed.originKey)) continue;
+    if (!consumeValidationOp(budget)) return undefined;
+    if (
+      boxToBoxDistance(candGroup.bbox, placed.bbox) >=
+      ATTACHMENT_EFFECTIVE_GAP_MM - TOL
+    )
+      continue;
+    for (const a of candGroup.occurrences) {
+      for (const b of placed.occurrences) {
+        resolvePairCrossing(a, b, env, seen, violations, budget);
+        if (budget.hit || violations.length) return undefined;
+      }
     }
   }
   const added = [...seen.values()];
@@ -756,15 +761,19 @@ export function validateAttachmentPlan(params: {
   readonly vertical: boolean;
   readonly legacyMode?: boolean;
   readonly budget?: ValidationBudgetCounter;
+  readonly obstacleGrid?: ObstacleGrid;
 }): PlanValidationResult {
   const { demands, routes, obstacles, bounds, vertical, legacyMode, budget } =
     params;
   const violations: string[] = [];
+  const markConflict = findSourceContactMarkConflict(obstacles);
+  if (markConflict) violations.push(markConflict);
   const routable = demands.filter((d) => d.routable);
   if (routes.length !== routable.length)
     violations.push(`Expected ${routable.length} routes, got ${routes.length}`);
   validateSharedOriginCoverage(demands, routes, violations);
-  const prepared = prepareObstacles(obstacles);
+  const prepared = params.obstacleGrid?.prepared ?? prepareObstacles(obstacles);
+  const grid = params.obstacleGrid ?? buildObstacleGrid(prepared);
   const seenIds = new Set<string>();
   for (const route of routes) {
     if (budget?.hit) break;
@@ -782,6 +791,7 @@ export function validateAttachmentPlan(params: {
       route.demand,
       vertical,
       budget,
+      grid,
     );
     if (obsErr) violations.push(obsErr);
   }
@@ -795,7 +805,7 @@ export function validateAttachmentPlan(params: {
       violations,
     };
   }
-  const crossingPlan = planAttachmentCrossings(routes, obstacles, budget);
+  const crossingPlan = planAttachmentCrossings(routes, obstacles, budget, grid);
   violations.push(...crossingPlan.violations);
   return {
     ok: !budget?.hit && violations.length === 0,

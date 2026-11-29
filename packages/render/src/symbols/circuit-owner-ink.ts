@@ -60,7 +60,7 @@ function frameSegments(node: InkOwner): CaptionSegment[] {
   ).map((p) => [p.from, p.to]);
 }
 
-function windingSegments(
+export function windingSegments(
   node: InkOwner,
   f: IrFunction,
   c: CaptionPoint,
