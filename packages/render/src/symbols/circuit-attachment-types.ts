@@ -99,6 +99,22 @@ export interface AttachmentObstacle {
   readonly clearanceMm: number;
   readonly allowedDemandIds?: readonly string[];
   readonly allowedOriginKey?: string;
+  readonly allowedNetId?: string;
+  readonly markOwner?: "contact" | "source";
+}
+
+export type AttachmentSearchBudgetKind =
+  "candidate-attempts" | "validation-operations" | "search-assignments";
+
+export interface AttachmentExhaustedBudget {
+  readonly kind: AttachmentSearchBudgetKind;
+  readonly limit: number;
+}
+
+export interface ValidationBudgetCounter {
+  ops: number;
+  readonly limit: number;
+  hit: boolean;
 }
 
 export interface AttachmentTrack {
@@ -141,6 +157,7 @@ export interface AttachmentCapacityFailure {
   readonly availableTracks: number;
   readonly requiredTracks: number;
   readonly blockingObstacles: readonly AttachmentObstacleKind[];
+  readonly exhaustedBudget?: AttachmentExhaustedBudget;
   readonly reason: string;
 }
 

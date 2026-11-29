@@ -9,12 +9,17 @@ import {
   type AttachmentCapacityFailure,
   type AttachmentCrossing,
   type AttachmentDemand,
+  type AttachmentExhaustedBudget,
   type AttachmentObstacle,
   type AttachmentObstacleKind,
   type AttachmentPlanResult,
   type AttachmentPoint,
+  type AttachmentSearchBudgetKind,
+  type AttachmentSegment,
+  type AttachmentTree,
   type NodeAttachmentPlan,
   type PlannedDemandRoute,
+  type ValidationBudgetCounter,
 } from "./circuit-attachment-types.js";
 import {
   buildAttachmentBands,
@@ -26,17 +31,20 @@ import {
   type OriginGroup,
 } from "./circuit-attachment-candidates.js";
 import {
-  buildAttachmentTrees,
+  buildObstacleGrid,
+  findSourceContactMarkConflict,
   prepareObstacles,
   validateAttachmentPlan,
   validateIncrementalOriginCrossings,
-  type SegmentOccurrence,
+  type ObstacleGrid,
+  type OriginOccurrenceGroup,
 } from "./circuit-attachment-clearance.js";
 import {
   boxToBoxDistance,
   canonicalizeOrthogonalPath,
   isEntrySide,
   perpendicularInteriorIntersection,
+  polylineSegments,
   roundCoord,
   roundPoint,
   toUV,
@@ -61,23 +69,37 @@ export interface TrackAllocationInput {
 
 interface SearchState {
   readonly allowCrossings: boolean;
-  readonly obstacles: readonly AttachmentObstacle[];
+  readonly obstacleGrid: ObstacleGrid;
+  readonly treeIds: ReadonlyMap<CandidateTree, number>;
+  readonly treeCount: number;
+  readonly pairCache: Map<number, number>;
   readonly searchBudget: number;
-  readonly validationBudget: {
-    ops: number;
-    readonly limit: number;
-    hit: boolean;
-  };
+  readonly validationBudget: ValidationBudgetCounter;
   readonly candidateAttempts: number;
   candidatesExplored: number;
   backtracks: number;
-  searchLimitHit: boolean;
+  exhaustedBudget?: AttachmentExhaustedBudget;
   blockedGroup?: OriginGroup;
+}
+
+const BUDGET_LABELS: Readonly<Record<AttachmentSearchBudgetKind, string>> = {
+  "candidate-attempts": "candidate attempts",
+  "validation-operations": "validation operations",
+  "search-assignments": "search assignments",
+};
+
+function recordBudgetHit(
+  state: SearchState,
+  kind: AttachmentSearchBudgetKind,
+  limit: number,
+): void {
+  state.exhaustedBudget ??= { kind, limit };
 }
 
 interface IncrementalPlaced {
   readonly routes: PlannedDemandRoute[];
-  readonly occs: SegmentOccurrence[];
+  readonly trees: CandidateTree[];
+  readonly groups: OriginOccurrenceGroup[];
   readonly vertices: Map<string, readonly AttachmentPoint[]>;
   readonly crossings: AttachmentCrossing[];
 }
@@ -155,45 +177,87 @@ function groupOriginsDeterministically(
   });
 }
 
-function pairCompatible(
-  cand: CandidateTree,
-  placedOccs: readonly SegmentOccurrence[],
+function consumeSearchValidationOp(state: SearchState): boolean {
+  if (++state.validationBudget.ops <= state.validationBudget.limit) return true;
+  state.validationBudget.hit = true;
+  recordBudgetHit(state, "validation-operations", state.validationBudget.limit);
+  return false;
+}
+
+function pairCrossingCount(
+  a: CandidateTree,
+  b: CandidateTree,
   state: SearchState,
-): { ok: boolean; crossingCount: number } {
-  let crossingCount = 0;
-  for (const a of cand.occurrences) {
-    for (const b of placedOccs) {
-      if (a.demand.originKey === b.demand.originKey) continue;
-      if (++state.validationBudget.ops > state.validationBudget.limit) {
-        state.validationBudget.hit = true;
-        state.searchLimitHit = true;
-        return { ok: false, crossingCount };
-      }
+): number {
+  if (a.originKey === b.originKey) return 0;
+  const idA = state.treeIds.get(a) ?? 0;
+  const idB = state.treeIds.get(b) ?? 0;
+  const key =
+    idA < idB ? idA * state.treeCount + idB : idB * state.treeCount + idA;
+  const cached = state.pairCache.get(key);
+  if (cached !== undefined) {
+    if (!consumeSearchValidationOp(state)) return -1;
+    return cached;
+  }
+  if (!consumeSearchValidationOp(state)) return -1;
+  if (boxToBoxDistance(a.bbox, b.bbox) >= ATTACHMENT_EFFECTIVE_GAP_MM - TOL) {
+    state.pairCache.set(key, 0);
+    return 0;
+  }
+  let crossings = 0;
+  for (const sa of a.uniqueOccurrences) {
+    for (const sb of b.uniqueOccurrences) {
+      if (!consumeSearchValidationOp(state)) return -1;
       if (
-        boxToBoxDistance(a.sweptBox, b.sweptBox) >=
+        boxToBoxDistance(sa.sweptBox, sb.sweptBox) >=
         ATTACHMENT_EFFECTIVE_GAP_MM - TOL
       )
         continue;
-      if (!state.allowCrossings) return { ok: false, crossingCount };
-      if (!perpendicularInteriorIntersection(a.segment, b.segment))
-        return { ok: false, crossingCount };
-      crossingCount++;
+      if (!state.allowCrossings) {
+        state.pairCache.set(key, -1);
+        return -1;
+      }
+      if (!perpendicularInteriorIntersection(sa.segment, sb.segment)) {
+        state.pairCache.set(key, -1);
+        return -1;
+      }
+      crossings++;
     }
   }
-  return { ok: true, crossingCount };
+  state.pairCache.set(key, crossings);
+  return crossings;
+}
+
+interface ScoredCandidate {
+  readonly tree: CandidateTree;
+  readonly crossings: number;
+  readonly crossingOrigins: ReadonlySet<string>;
 }
 
 function scoreCandidates(
   raw: readonly CandidateTree[],
-  placedOccs: readonly SegmentOccurrence[],
+  placedTrees: readonly CandidateTree[],
   state: SearchState,
-): { tree: CandidateTree; crossings: number }[] {
-  const scored: { tree: CandidateTree; crossings: number }[] = [];
+): ScoredCandidate[] {
+  const scored: ScoredCandidate[] = [];
   for (const tree of raw) {
-    if (state.searchLimitHit) break;
-    const check = pairCompatible(tree, placedOccs, state);
-    if (!check.ok) continue;
-    scored.push({ tree, crossings: check.crossingCount });
+    if (state.exhaustedBudget) break;
+    let crossings = 0;
+    let ok = true;
+    const crossingOrigins = new Set<string>();
+    for (const prev of placedTrees) {
+      const c = pairCrossingCount(tree, prev, state);
+      if (c < 0) {
+        ok = false;
+        break;
+      }
+      if (c > 0) {
+        crossings += c;
+        crossingOrigins.add(prev.originKey);
+      }
+    }
+    if (!ok) continue;
+    scored.push({ tree, crossings, crossingOrigins });
   }
   return scored.sort(
     (a, b) =>
@@ -204,68 +268,126 @@ function scoreCandidates(
   );
 }
 
+function pruneFutureDomains(
+  tree: CandidateTree,
+  nextIndex: number,
+  groups: readonly OriginGroup[],
+  domains: readonly (readonly CandidateTree[])[],
+  state: SearchState,
+): (readonly CandidateTree[])[] | undefined {
+  const nextDomains = domains.slice();
+  for (let k = nextIndex; k < groups.length; k++) {
+    const filtered: CandidateTree[] = [];
+    for (const cand of domains[k] ?? []) {
+      const c = pairCrossingCount(tree, cand, state);
+      if (state.exhaustedBudget) return undefined;
+      if (c >= 0) filtered.push(cand);
+    }
+    if (!filtered.length) {
+      const blocked = groups[k];
+      if (!state.blockedGroup && blocked) state.blockedGroup = blocked;
+      return undefined;
+    }
+    nextDomains[k] = filtered;
+  }
+  return nextDomains;
+}
+
+function tryPlaceTree(
+  scored: ScoredCandidate,
+  nextIndex: number,
+  groups: readonly OriginGroup[],
+  domains: readonly (readonly CandidateTree[])[],
+  placed: IncrementalPlaced,
+  state: SearchState,
+): boolean {
+  const { tree, crossingOrigins } = scored;
+  const candGroup: OriginOccurrenceGroup = {
+    originKey: tree.originKey,
+    bbox: tree.bbox,
+    occurrences: tree.uniqueOccurrences,
+  };
+  const addedCrossings = state.allowCrossings
+    ? validateIncrementalOriginCrossings({
+        candGroup,
+        candVertices: tree.vertices,
+        placedGroups: placed.groups,
+        placedVertices: placed.vertices,
+        placedCrossings: placed.crossings,
+        crossingOrigins,
+        obstacleGrid: state.obstacleGrid,
+        budget: state.validationBudget,
+      })
+    : [];
+  if (state.validationBudget.hit) {
+    recordBudgetHit(
+      state,
+      "validation-operations",
+      state.validationBudget.limit,
+    );
+    return false;
+  }
+  if (!addedCrossings) return false;
+  const nextDomains = pruneFutureDomains(
+    tree,
+    nextIndex,
+    groups,
+    domains,
+    state,
+  );
+  if (!nextDomains) return false;
+  const rLen = placed.routes.length;
+  const tLen = placed.trees.length;
+  const gLen = placed.groups.length;
+  const cLen = placed.crossings.length;
+  placed.routes.push(...tree.routes);
+  placed.trees.push(tree);
+  placed.groups.push(candGroup);
+  placed.vertices.set(tree.originKey, tree.vertices);
+  placed.crossings.push(...addedCrossings);
+  if (backtrackOrigins(nextIndex, groups, nextDomains, placed, state))
+    return true;
+  placed.routes.length = rLen;
+  placed.trees.length = tLen;
+  placed.groups.length = gLen;
+  placed.vertices.delete(tree.originKey);
+  placed.crossings.length = cLen;
+  return false;
+}
+
 function backtrackOrigins(
   index: number,
   groups: readonly OriginGroup[],
-  candidatesByOrigin: ReadonlyMap<string, readonly CandidateTree[]>,
+  domains: readonly (readonly CandidateTree[])[],
   placed: IncrementalPlaced,
   state: SearchState,
 ): boolean {
   if (index >= groups.length) return true;
-  if (
-    state.candidatesExplored >= state.searchBudget ||
-    state.validationBudget.hit
-  ) {
-    state.searchLimitHit = true;
+  if (state.validationBudget.hit) {
+    recordBudgetHit(
+      state,
+      "validation-operations",
+      state.validationBudget.limit,
+    );
+    return false;
+  }
+  if (state.candidatesExplored >= state.searchBudget) {
+    recordBudgetHit(state, "search-assignments", state.searchBudget);
     return false;
   }
   const group = groups[index];
   if (!group) return true;
-  const scored = scoreCandidates(
-    candidatesByOrigin.get(group.originKey) ?? [],
-    placed.occs,
-    state,
-  );
-  if (state.searchLimitHit) return false;
+  const scored = scoreCandidates(domains[index] ?? [], placed.trees, state);
+  if (state.exhaustedBudget) return false;
   if (!scored.length) state.blockedGroup = group;
-  for (const { tree } of scored) {
+  for (const item of scored) {
     if (++state.candidatesExplored > state.searchBudget) {
-      state.searchLimitHit = true;
+      recordBudgetHit(state, "search-assignments", state.searchBudget);
       return false;
     }
-    const addedCrossings = state.allowCrossings
-      ? validateIncrementalOriginCrossings({
-          candOccs: tree.occurrences,
-          candOriginKey: tree.originKey,
-          candVertices: tree.vertices,
-          placedOccs: placed.occs,
-          placedVertices: placed.vertices,
-          placedCrossings: placed.crossings,
-          obstacles: state.obstacles,
-          budget: state.validationBudget,
-        })
-      : [];
-    if (state.validationBudget.hit) {
-      state.searchLimitHit = true;
-      return false;
-    }
-    if (addedCrossings) {
-      const rLen = placed.routes.length;
-      const oLen = placed.occs.length;
-      const cLen = placed.crossings.length;
-      placed.routes.push(...tree.routes);
-      placed.occs.push(...tree.occurrences);
-      placed.vertices.set(tree.originKey, tree.vertices);
-      placed.crossings.push(...addedCrossings);
-      if (
-        backtrackOrigins(index + 1, groups, candidatesByOrigin, placed, state)
-      )
-        return true;
-      placed.routes.length = rLen;
-      placed.occs.length = oLen;
-      placed.vertices.delete(tree.originKey);
-      placed.crossings.length = cLen;
-    }
+    if (tryPlaceTree(item, index + 1, groups, domains, placed, state))
+      return true;
+    if (state.exhaustedBudget) return false;
     state.backtracks++;
   }
   if (!state.blockedGroup) state.blockedGroup = group;
@@ -301,13 +423,14 @@ function buildCapacityFailure(
   const blockingObstacles = [
     ...new Set<AttachmentObstacleKind>(input.obstacles.map((o) => o.kind)),
   ].sort();
-  const stage = state.searchLimitHit ? "search-limit" : "body";
+  const exhausted = state.exhaustedBudget;
+  const stage = exhausted ? "search-limit" : "body";
   const label = first
     ? `terminal ${first.terminal.terminalKey} → ${first.functionKey} end ${first.endIndex + 1}`
     : "contact attachments";
   const flow = input.vertical ? "TTB" : "LTR";
-  const reason = state.searchLimitHit
-    ? `${input.designation}: contact attachment search budget (${state.searchBudget}) exhausted for ${label} (${flow} ${band.name}).`
+  const reason = exhausted
+    ? `${input.designation}: contact attachment ${BUDGET_LABELS[exhausted.kind]} budget (${exhausted.limit}) exhausted for ${label} (${flow} ${band.name}).`
     : `${input.designation}: no clear contact attachment track for ${label} (${flow} ${band.name}, ${requiredTracks} tracks needed, ${band.capacity} available, ${band.availableSpanMm} mm available vs ${requiredSpanMm} mm required).`;
   return {
     stage,
@@ -325,8 +448,46 @@ function buildCapacityFailure(
     availableTracks: band.capacity,
     requiredTracks,
     blockingObstacles,
+    ...(exhausted ? { exhaustedBudget: exhausted } : {}),
     reason,
   };
+}
+
+function buildAttachmentTrees(
+  routes: readonly PlannedDemandRoute[],
+): AttachmentTree[] {
+  const byOrigin = new Map<string, PlannedDemandRoute[]>();
+  for (const route of routes) {
+    const list = byOrigin.get(route.demand.originKey) ?? [];
+    list.push(route);
+    byOrigin.set(route.demand.originKey, list);
+  }
+  const trees: AttachmentTree[] = [];
+  for (const [originKey, list] of byOrigin) {
+    const first = list[0];
+    if (!first) continue;
+    const segKeys = new Set<string>();
+    const segments: AttachmentSegment[] = [];
+    for (const route of list)
+      for (const seg of polylineSegments(route.points)) {
+        const key = `${seg[0].x},${seg[0].y}->${seg[1].x},${seg[1].y}`;
+        if (segKeys.has(key)) continue;
+        segKeys.add(key);
+        segments.push(seg);
+      }
+    trees.push({
+      originKey,
+      pinId: first.demand.pinId,
+      terminal: first.demand.terminal,
+      terminalKey: first.demand.terminalKey,
+      netId: first.demand.netId,
+      origin: first.demand.origin,
+      originSide: first.demand.originSide,
+      demandIds: list.map((r) => r.demand.id),
+      segments,
+    });
+  }
+  return trees;
 }
 
 function finalizePlan(
@@ -335,6 +496,8 @@ function finalizePlan(
   routes: readonly PlannedDemandRoute[],
   bounds: AttachmentBox,
   metrics: NodeAttachmentPlan["metrics"],
+  obstacleGrid: ObstacleGrid,
+  validationBudget?: ValidationBudgetCounter,
 ): NodeAttachmentPlan | undefined {
   const orderedRoutes = [...routes].sort(
     (a, b) => a.demand.paintOrder - b.demand.paintOrder,
@@ -346,6 +509,8 @@ function finalizePlan(
     bounds,
     vertical: input.vertical,
     legacyMode: variant === "legacy",
+    obstacleGrid,
+    ...(validationBudget ? { budget: validationBudget } : {}),
   });
   if (!check.ok) return undefined;
   const trees = buildAttachmentTrees(orderedRoutes);
@@ -359,8 +524,27 @@ function finalizePlan(
     trees,
     crossings: check.crossings,
     captionSegments,
-    metrics,
+    metrics: validationBudget
+      ? { ...metrics, validationOps: validationBudget.ops }
+      : metrics,
   };
+}
+
+function indexCandidateTrees(
+  groups: readonly OriginGroup[],
+  candidatesByOrigin: ReadonlyMap<string, readonly CandidateTree[]>,
+): {
+  readonly domains: (readonly CandidateTree[])[];
+  readonly treeIds: Map<CandidateTree, number>;
+} {
+  const treeIds = new Map<CandidateTree, number>();
+  const domains: (readonly CandidateTree[])[] = [];
+  for (const group of groups) {
+    const cands = candidatesByOrigin.get(group.originKey) ?? [];
+    domains.push(cands);
+    for (const tree of cands) treeIds.set(tree, treeIds.size);
+  }
+  return { domains, treeIds };
 }
 
 function runTwoPhaseSearch(
@@ -368,22 +552,26 @@ function runTwoPhaseSearch(
   groups: readonly OriginGroup[],
   candidatesByOrigin: ReadonlyMap<string, readonly CandidateTree[]>,
   bounds: AttachmentBox,
+  obstacleGrid: ObstacleGrid,
   searchBudget: number,
   validationLimit: number,
   candidateAttempts: number,
 ): { plan?: NodeAttachmentPlan; lastState: SearchState } {
+  const { domains, treeIds } = indexCandidateTrees(groups, candidatesByOrigin);
   const emptyGroup = groups.find(
     (g) => (candidatesByOrigin.get(g.originKey)?.length ?? 0) === 0,
   );
   const makeState = (allowCrossings: boolean): SearchState => ({
     allowCrossings,
-    obstacles: input.obstacles,
+    obstacleGrid,
+    treeIds,
+    treeCount: Math.max(1, treeIds.size),
+    pairCache: new Map(),
     searchBudget,
     validationBudget: { ops: 0, limit: validationLimit, hit: false },
     candidateAttempts,
     candidatesExplored: 0,
     backtracks: 0,
-    searchLimitHit: false,
     ...(emptyGroup ? { blockedGroup: emptyGroup } : {}),
   });
   if (emptyGroup) return { lastState: makeState(true) };
@@ -392,17 +580,32 @@ function runTwoPhaseSearch(
     const state = makeState(allowCrossings);
     const placed: IncrementalPlaced = {
       routes: [],
-      occs: [],
+      trees: [],
+      groups: [],
       vertices: new Map(),
       crossings: [],
     };
-    if (backtrackOrigins(0, groups, candidatesByOrigin, placed, state)) {
-      const plan = finalizePlan(input, "routed", placed.routes, bounds, {
-        candidatesExplored: state.candidatesExplored,
-        backtracks: state.backtracks,
-        candidateAttempts,
-        validationOps: state.validationBudget.ops,
-      });
+    if (backtrackOrigins(0, groups, domains, placed, state)) {
+      const plan = finalizePlan(
+        input,
+        "routed",
+        placed.routes,
+        bounds,
+        {
+          candidatesExplored: state.candidatesExplored,
+          backtracks: state.backtracks,
+          candidateAttempts,
+          validationOps: state.validationBudget.ops,
+        },
+        obstacleGrid,
+        state.validationBudget,
+      );
+      if (state.validationBudget.hit)
+        recordBudgetHit(
+          state,
+          "validation-operations",
+          state.validationBudget.limit,
+        );
       if (plan) return { plan, lastState: state };
     }
     lastState = state;
@@ -415,11 +618,11 @@ function generateAllOriginCandidates(
   groups: readonly OriginGroup[],
   bands: AttachmentBands,
   bounds: AttachmentBox,
+  obstacleGrid: ObstacleGrid,
 ): {
   candidatesByOrigin: Map<string, readonly CandidateTree[]>;
   attempts: { count: number; total: number; limitHit: boolean };
 } {
-  const preparedObstacles = prepareObstacles(input.obstacles);
   const attempts = { count: 0, total: 0, limitHit: false };
   const candidatesByOrigin = new Map<string, readonly CandidateTree[]>();
   for (const group of groups)
@@ -427,7 +630,8 @@ function generateAllOriginCandidates(
       group.originKey,
       generateOriginCandidates(group, {
         bands,
-        preparedObstacles,
+        preparedObstacles: obstacleGrid.prepared,
+        obstacleGrid,
         bounds,
         vertical: input.vertical,
         budget: input.candidateBudget ?? ATTACHMENT_DEFAULT_CANDIDATE_BUDGET,
@@ -437,6 +641,33 @@ function generateAllOriginCandidates(
       }),
     );
   return { candidatesByOrigin, attempts };
+}
+
+function buildSourceMarkConflictFailure(
+  input: TrackAllocationInput,
+  conflict: string,
+): AttachmentCapacityFailure {
+  const routable = input.demands.filter((d) => d.routable);
+  const flow = input.vertical ? "TTB" : "LTR";
+  const blockingObstacles = [
+    ...new Set<AttachmentObstacleKind>(input.obstacles.map((o) => o.kind)),
+  ].sort();
+  return {
+    stage: "body",
+    deviceUid: input.deviceUid,
+    designation: input.designation,
+    demandIds: routable.map((d) => d.id),
+    terminalKeys: [...new Set(routable.map((d) => d.terminal.terminalKey))],
+    functionKeys: [...new Set(routable.map((d) => d.functionKey))],
+    band: `${flow} mark-zone`,
+    clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
+    availableSpanMm: 0,
+    requiredSpanMm: ATTACHMENT_EFFECTIVE_GAP_MM,
+    availableTracks: 0,
+    requiredTracks: Math.max(1, routable.length),
+    blockingObstacles,
+    reason: `${input.designation}: ${conflict} (${flow} mark-zone).`,
+  };
 }
 
 const ZERO_METRICS: NodeAttachmentPlan["metrics"] = {
@@ -472,6 +703,13 @@ export function assignAttachmentTracks(
   };
   const routable = input.demands.filter((d) => d.routable);
   if (!routable.length) return emptyLegacyPlan(input);
+  const markConflict = findSourceContactMarkConflict(input.obstacles);
+  if (markConflict)
+    return {
+      kind: "capacity-failure",
+      failure: buildSourceMarkConflictFailure(input, markConflict),
+    };
+  const obstacleGrid = buildObstacleGrid(prepareObstacles(input.obstacles));
   const legacyRoutes = buildLegacyRoutes(
     input.demands,
     input.width,
@@ -483,6 +721,7 @@ export function assignAttachmentTracks(
     legacyRoutes,
     bounds,
     ZERO_METRICS,
+    obstacleGrid,
   );
   if (legacyPlan) return legacyPlan;
   const maxStroke = Math.max(...routable.map((d) => d.reservedStrokeMm));
@@ -500,19 +739,23 @@ export function assignAttachmentTracks(
     groups,
     bands,
     bounds,
+    obstacleGrid,
   );
+  const attemptBudget =
+    input.candidateAttemptBudget ?? ATTACHMENT_DEFAULT_ATTEMPT_BUDGET;
   const { plan, lastState } = runTwoPhaseSearch(
     input,
     groups,
     candidatesByOrigin,
     bounds,
+    obstacleGrid,
     input.searchBudget ?? ATTACHMENT_DEFAULT_SEARCH_BUDGET,
     input.validationBudget ?? ATTACHMENT_DEFAULT_VALIDATION_BUDGET,
     attempts.total,
   );
   if (plan) return plan;
-  if (attempts.limitHit && !lastState.searchLimitHit)
-    lastState.searchLimitHit = true;
+  if (attempts.limitHit && !lastState.exhaustedBudget)
+    recordBudgetHit(lastState, "candidate-attempts", attemptBudget);
   return {
     kind: "capacity-failure",
     failure: buildCapacityFailure(input, bands, groups, lastState),

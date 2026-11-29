@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { renderSchematicPacket } from "../../packages/render/dist/sheets.js";
 import { compileRelayFixture } from "../../packages/render/test/circuit-attachment-fixtures.ts";
+import {
+  buildMatrixFixtureOptions,
+  generatePropertyMatrix,
+  selectStratifiedPaintedSubset,
+} from "../../packages/render/test/circuit-attachment-matrix.ts";
 import { drawingContextOptions, launch } from "./browser.mjs";
 import {
   checkProvenanceRasterSeparation,
@@ -22,158 +27,90 @@ afterAll(async () => {
   await Promise.all(cleanups.map((fn) => fn()));
 });
 
-function buildRows(commons, crossSide) {
-  const rows = [];
-  let target = 20;
-  let idx = 0;
-  for (let pass = 0; pass < 2; pass++) {
-    for (let c = 1; c <= commons; c++) {
-      const common = String(c);
-      const other = String(target++);
-      const reverse = crossSide && pass > 0;
-      rows.push({
-        key: `k${idx++}`,
-        state: idx % 2 === 0 ? "open" : "closed",
-        terminals: reverse ? [other, common] : [common, other],
-      });
-    }
+async function assertSheetPaintedOracle(svg, ir, r1Uid, label) {
+  const m = await measurePaintedAttachments(page, svg, ir, r1Uid);
+  const r = await checkProvenanceRasterSeparation(page, svg, ir, r1Uid);
+  expect(m.native.error, label).toBeUndefined();
+  expect(m.native.measuredLeads, label).toBe(m.native.emittedAttachments);
+  expect(m.native.unmeasuredLeads ?? 0, label).toBe(0);
+  expect(m.native.invisibleLeads, label).toBe(0);
+  expect(m.native.markViolations, label).toBe(0);
+  expect(m.crossings, label).toHaveLength(0);
+  expect(m.dq13Attach.findings, label).toHaveLength(0);
+  for (const rep of m.native.rayReports) {
+    expect(rep.foreignContacts, `${label} ${rep.att}`).toBe(0);
+    expect(rep.foreignOriginContacts, `${label} ${rep.att}`).toBe(0);
+    expect(rep.unauthorizedGaps, `${label} ${rep.att}`).toBe(0);
+    if (rep.minWhiteMarginMm !== null)
+      expect(
+        rep.minWhiteMarginMm,
+        `${label} ${rep.att}`,
+      ).toBeGreaterThanOrEqual(0.3);
   }
-  return rows;
+  expect(r.error, label).toBeUndefined();
+  expect(r.measuredLeads, label).toBe(m.native.measuredLeads);
+  expect(r.adjacentDistinctOriginPixels, label).toBe(0);
+  expect(r.adjacentDistinctNetPixels, label).toBe(0);
+  expect(r.missingOriginColors, label).toBe(0);
+  expect(r.unpaintedLeads, label).toBe(0);
+  return m.native.measuredLeads;
 }
 
-const PAINTED_MATRIX = [
-  {
-    id: "p-1c-ltr-letter-std-coil",
-    commons: 1,
-    flow: "left-to-right",
-    size: "letter",
-    orientation: "portrait",
-    layout: "standard",
-    crossSide: false,
-    tieSameNet: false,
-    sharedCoil: true,
-  },
-  {
-    id: "p-2c-ttb-a4-cmp-net-coil",
-    commons: 2,
-    flow: "top-to-bottom",
-    size: "a4",
-    orientation: "landscape",
-    layout: "compact",
-    crossSide: false,
-    tieSameNet: true,
-    sharedCoil: true,
-  },
-  {
-    id: "p-3c-ltr-a4-cmp-x",
-    commons: 3,
-    flow: "left-to-right",
-    size: "a4",
-    orientation: "landscape",
-    layout: "compact",
-    crossSide: true,
-    tieSameNet: false,
-    sharedCoil: false,
-  },
-  {
-    id: "p-3c-ttb-letter-std-net",
-    commons: 3,
-    flow: "top-to-bottom",
-    size: "letter",
-    orientation: "landscape",
-    layout: "standard",
-    crossSide: true,
-    tieSameNet: true,
-    sharedCoil: false,
-  },
-  {
-    id: "p-4c-ltr-tabloid-std-coil",
-    commons: 4,
-    flow: "left-to-right",
-    size: "tabloid",
-    orientation: "landscape",
-    layout: "standard",
-    crossSide: true,
-    tieSameNet: true,
-    sharedCoil: true,
-  },
-  {
-    id: "p-4c-ttb-a3-cmp-x-coil",
-    commons: 4,
-    flow: "top-to-bottom",
-    size: "a3",
-    orientation: "landscape",
-    layout: "compact",
-    crossSide: true,
-    tieSameNet: false,
-    sharedCoil: true,
-  },
-  {
-    id: "p-6c-ttb-tabloid-std-x",
-    commons: 6,
-    flow: "top-to-bottom",
-    size: "tabloid",
-    orientation: "landscape",
-    layout: "standard",
-    crossSide: true,
-    tieSameNet: true,
-    sharedCoil: false,
-  },
-  {
-    id: "p-8c-ttb-a3-cmp-x",
-    commons: 8,
-    flow: "top-to-bottom",
-    size: "a3",
-    orientation: "landscape",
-    layout: "compact",
-    crossSide: true,
-    tieSameNet: false,
-    sharedCoil: false,
-  },
-];
+describe("contact-attachment 64-case property matrix (Chromium painted continuity & clearance)", () => {
+  const matrix = generatePropertyMatrix();
+  const subset = selectStratifiedPaintedSubset(matrix);
 
-describe("contact-attachment property matrix (Chromium painted continuity & clearance)", () => {
-  for (const tc of PAINTED_MATRIX) {
-    it(`verifies painted continuity and >=0.30 mm clearance on ${tc.id}`, async () => {
-      const rows = buildRows(tc.commons, tc.crossSide);
-      const f = await compileRelayFixture({
-        name: tc.id,
-        rows,
-        jumpers: tc.tieSameNet ? [["1", "2"]] : [],
-        includeCoil: tc.sharedCoil,
-        ...(tc.sharedCoil ? { coilTerminals: ["1", "A2"] } : {}),
-        flow: tc.flow,
-        layout: tc.layout,
-        page: { size: tc.size, orientation: tc.orientation, marginMm: 10 },
-      });
+  it("verifies painted continuity, visibility, provenance pixels, and >=0.30 mm clearance across deterministic 32-case stratified subset (#672)", async () => {
+    expect(matrix).toHaveLength(64);
+    expect(subset).toHaveLength(32);
+    const t0 = performance.now();
+    let totalLeadsAudited = 0;
+    const auditedCommons = new Set();
+    const auditedSizes = new Set();
+    const auditedFlows = new Set();
+    const auditedMixed = new Set();
+    const fourContactCommons = new Set();
+    let fourContactCases = 0;
+    for (const { idx, tc } of subset) {
+      const { options, expectedLeads } = buildMatrixFixtureOptions(tc, idx);
+      const f = await compileRelayFixture(options);
       cleanups.push(f.cleanup);
       const res = await renderSchematicPacket(f.ir, f.request);
       expect(res.ok, `${tc.id}: ${res.ok ? "" : res.error.message}`).toBe(true);
-      if (!res.ok) return;
+      if (!res.ok) continue;
       const r1 = f.ir.devices.find((d) => d.designation === "R1");
-      const svg = res.value.sheets[0].svg;
-      const expectedLeads = rows.length * 2 + (tc.sharedCoil ? 2 : 0);
-      const m = await measurePaintedAttachments(page, svg, f.ir, r1.uid);
-      const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1.uid);
-      expect(m.native.error, tc.id).toBeUndefined();
-      expect(m.native.measuredLeads, tc.id).toBe(expectedLeads);
-      expect(m.native.measuredLeads, tc.id).toBe(m.native.emittedAttachments);
-      expect(m.native.markViolations, tc.id).toBe(0);
-      expect(m.crossings, tc.id).toHaveLength(0);
-      expect(m.dq13Attach.findings, tc.id).toHaveLength(0);
-      for (const rep of m.native.rayReports) {
-        expect(rep.foreignContacts, `${tc.id} ${rep.att}`).toBe(0);
-        expect(rep.foreignOriginContacts, `${tc.id} ${rep.att}`).toBe(0);
-        expect(rep.unauthorizedGaps, `${tc.id} ${rep.att}`).toBe(0);
-        if (rep.minWhiteMarginMm !== null)
-          expect(
-            rep.minWhiteMarginMm,
-            `${tc.id} ${rep.att}`,
-          ).toBeGreaterThanOrEqual(0.3);
+      let caseLeads = 0;
+      for (const sheet of res.value.sheets) {
+        const label = `${tc.id}:s${sheet.number}`;
+        caseLeads += await assertSheetPaintedOracle(
+          sheet.svg,
+          f.ir,
+          r1.uid,
+          label,
+        );
       }
-      expect(r.measuredLeads, tc.id).toBe(expectedLeads);
-      expect(r.adjacentDistinctOriginPixels, tc.id).toBe(0);
-      expect(r.adjacentDistinctNetPixels, tc.id).toBe(0);
-    }, 30_000);
-  }
+      expect(caseLeads, tc.id).toBe(expectedLeads);
+      totalLeadsAudited += caseLeads;
+      auditedCommons.add(tc.commons);
+      auditedSizes.add(tc.size);
+      auditedFlows.add(tc.flow);
+      auditedMixed.add(tc.mixedFunction);
+      if (tc.contactsPerCommon === 4) {
+        fourContactCases++;
+        fourContactCommons.add(tc.commons);
+      }
+    }
+    const elapsedMs = Math.round(performance.now() - t0);
+    console.log(
+      `[property-matrix-browser] stratified=${subset.length}/64 leads=${totalLeadsAudited} fourContact=${fourContactCases} elapsedMs=${elapsedMs}`,
+    );
+    expect(auditedCommons.size).toBe(8);
+    expect(fourContactCommons.size).toBe(8);
+    expect(auditedSizes.size).toBe(4);
+    expect(auditedFlows.size).toBe(2);
+    expect(fourContactCases).toBeGreaterThanOrEqual(16);
+    expect(auditedMixed).toEqual(
+      new Set(["none", "coil", "channel", "interface", "source"]),
+    );
+  }, 300_000);
 });

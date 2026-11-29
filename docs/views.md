@@ -402,8 +402,8 @@ at least 0.30 mm dark-ink separation between distinct origins (including bends)
 and 0.50 mm clearance from terminal label runs, painting local crossing
 knockouts only at isolated perpendicular crossings without notching shared
 commons, and failing closed with contextual `R006` (`details.attachmentCapacity`)
-when no safe track fits, search budgets exhaust, or an unrouted attachment
-shares a physical origin. Top-to-bottom rooted layout refusals suggest
+when no safe track fits, a named search budget exhausts, or a conflicting painted
+unrouted attachment shares a physical origin. Top-to-bottom rooted layout refusals suggest
 `--layout compact` only after the complete compact export succeeds on the same
 page, including sheet assembly and the packet page-cost bound.
 
