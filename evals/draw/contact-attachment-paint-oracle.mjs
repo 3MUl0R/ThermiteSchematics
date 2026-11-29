@@ -1,7 +1,8 @@
-// Native Chromium painted-connectivity & distinct-origin separation oracle (#667).
+// Native Chromium painted-connectivity & distinct-origin separation oracle (#667, #672).
 // Selects actual device owner appearance groups (never junction circles or layout ports),
-// enforces 100% lead coverage, distinguishes physical origins even on shared nets,
-// samples endpoint regions + contact blade tips, and enforces >= 0.30 mm crossing white gaps.
+// enforces 100% visible lead coverage honoring visibility/display/opacity/stroke-opacity/stroke,
+// distinguishes physical origins even on shared nets, verifies actual painted pixels per color
+// and along every measured lead, and enforces >= 0.30 mm crossing white gaps.
 import { embedPrintableFont } from "../../packages/cli/dist/printable-font.js";
 import { displaySheet, openSheet } from "./browser.mjs";
 import { terminalLabelConductorFindings } from "./caption-mark-clearance.mjs";
@@ -18,6 +19,35 @@ function netLookup(ir) {
   return map;
 }
 
+const VISIBILITY_FN = `function parseColorAlpha(colorStr) {
+  if (!colorStr || colorStr === "none" || colorStr === "transparent") return 0;
+  const m = colorStr.match(/^rgba\\([^,]+,[^,]+,[^,]+,\\s*([0-9.eE+-]+)\\s*\\)$/);
+  return m ? parseFloat(m[1]) : 1;
+}
+function effectiveOpacity(el, root) {
+  let op = 1;
+  for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+    const cs = getComputedStyle(cur);
+    if (cs.display === "none") return 0;
+    const v = parseFloat(cs.opacity);
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    op *= v;
+    if (cur === root) break;
+  }
+  return op;
+}
+function elementPaintState(el, root) {
+  const css = getComputedStyle(el);
+  const effOp = css.visibility === "visible" ? effectiveOpacity(el, root) : 0;
+  const sOp = parseFloat(css.strokeOpacity);
+  const fOp = parseFloat(css.fillOpacity);
+  const strokeAlpha = effOp * (Number.isFinite(sOp) ? sOp : 1) * parseColorAlpha(css.stroke);
+  const fillAlpha = effOp * (Number.isFinite(fOp) ? fOp : 1) * parseColorAlpha(css.fill);
+  const hasStroke = strokeAlpha > 0 && css.stroke !== "none" && parseFloat(css.strokeWidth) > 0;
+  const hasFill = fillAlpha > 0 && css.fill !== "none";
+  return { css, hasStroke, hasFill };
+}`;
+
 const SELECT_OWNERS_FN = `function selectDeviceOwners(root, uid) {
   if (!uid) return [root];
   return Array.from(root.querySelectorAll('g[data-device-uid="' + uid + '"]')).filter(
@@ -29,6 +59,24 @@ function originKeyFor(lead, ownerIdx) {
   const att = g ? g.getAttribute("data-terminal-attachment") : "";
   const from = g ? (g.getAttribute("data-attachment-from") ?? "") : "";
   return ownerIdx + "|" + att + "|" + from;
+}
+function sourceStubOrigin(el, owner, ownerIdx) {
+  if (!owner || el.getAttribute("data-source-stub") !== "true") return null;
+  if (el.getAttribute("data-electrical-role") !== "terminal-lead") return null;
+  if (el.tagName.toLowerCase() !== "line") return null;
+  const x1 = parseFloat(el.getAttribute("x1")), y1 = parseFloat(el.getAttribute("y1"));
+  if (!Number.isFinite(x1) || !Number.isFinite(y1)) return null;
+  for (const g of owner.querySelectorAll("[data-terminal-attachment][data-attachment-from]")) {
+    if (g.closest("[data-layout-port]")) continue;
+    try {
+      const from = JSON.parse(g.getAttribute("data-attachment-from"));
+      if (Math.hypot(from.x - x1, from.y - y1) <= 0.01) {
+        const att = g.getAttribute("data-terminal-attachment");
+        return { att, originKey: ownerIdx + "|" + att + "|" + g.getAttribute("data-attachment-from") };
+      }
+    } catch { /* ignore malformed attribute */ }
+  }
+  return null;
 }`;
 
 const COLLECT_LAYERS_FN = `function collectLayers(root, owners) {
@@ -36,20 +84,23 @@ const COLLECT_LAYERS_FN = `function collectLayers(root, owners) {
   const layers = [];
   for (let order = 0; order < shapes.length; order++) {
     const e = shapes[order];
-    const css = getComputedStyle(e);
-    const hasStroke = css.stroke !== "none" && parseFloat(css.strokeWidth) > 0 && css.stroke !== "rgba(0, 0, 0, 0)";
-    const hasFill = css.fill !== "none" && css.fill !== "rgba(0, 0, 0, 0)";
+    const { css, hasStroke, hasFill } = elementPaintState(e, root);
     if (!hasStroke && !hasFill) continue;
     const m = e.getScreenCTM();
     let inv = null;
     try { inv = m ? m.inverse() : null; } catch { inv = null; }
+    const rect = e.getBoundingClientRect();
+    const scale = m ? Math.hypot(m.a, m.b) || 1 : 1;
+    const pad = Math.max(4, (parseFloat(css.strokeWidth) || 0) * scale * 2 + 2);
     const attGroup = e.closest("[data-terminal-attachment]");
-    const att = attGroup ? attGroup.getAttribute("data-terminal-attachment") : null;
     const ownerIdx = owners.findIndex((o) => o.contains(e));
-    const originKey = attGroup ? originKeyFor(e, ownerIdx) : null;
+    const stubMatch = !attGroup && ownerIdx >= 0 ? sourceStubOrigin(e, owners[ownerIdx], ownerIdx) : null;
+    const att = attGroup ? attGroup.getAttribute("data-terminal-attachment") : (stubMatch ? stubMatch.att : null);
+    const originKey = attGroup ? originKeyFor(e, ownerIdx) : (stubMatch ? stubMatch.originKey : null);
     layers.push({
       e, order, inv, hasStroke, hasFill, att, originKey,
-      isLead: e.getAttribute("data-electrical-role") === "terminal-lead" && Boolean(attGroup),
+      left: rect.left - pad, right: rect.right + pad, top: rect.top - pad, bottom: rect.bottom + pad,
+      isLead: e.getAttribute("data-electrical-role") === "terminal-lead" && Boolean(attGroup || stubMatch),
       isWhiteStroke: css.stroke === "rgb(255, 255, 255)" || css.stroke === "white",
       isWhiteFill: css.fill === "rgb(255, 255, 255)" || css.fill === "white",
     });
@@ -60,7 +111,7 @@ const COLLECT_LAYERS_FN = `function collectLayers(root, owners) {
 const TOP_PAINT_FN = `function topPaintAt(layers, netMap, sx, sy) {
   for (let i = layers.length - 1; i >= 0; i--) {
     const l = layers[i];
-    if (!l.inv) continue;
+    if (!l.inv || sx < l.left || sx > l.right || sy < l.top || sy > l.bottom) continue;
     const pt = new DOMPoint(sx, sy).matrixTransform(l.inv);
     if (l.hasStroke && l.e.isPointInStroke(pt)) {
       if (l.isWhiteStroke) return { kind: "white", order: l.order };
@@ -81,22 +132,29 @@ const AUDIT_LEAD_FN = `function refineEdge(hitAt, lo, hi, isOwn) {
   }
   return hi;
 }
-function auditLead(lead, ownerIdx, layers, netMap) {
-  const m = lead.getScreenCTM(), len = lead.getTotalLength();
+function auditLead(lead, ownerIdx, root, layers, netMap) {
   const att = lead.closest("[data-terminal-attachment]").getAttribute("data-terminal-attachment");
   const originKey = originKeyFor(lead, ownerIdx);
   const net = netMap[att] ?? "unattached:" + att;
+  const { hasStroke: visible } = elementPaintState(lead, root);
+  const m = lead.getScreenCTM();
+  const len = typeof lead.getTotalLength === "function" ? lead.getTotalLength() : 0;
+  if (!visible || !m || len <= 0) {
+    return { att, originKey, net, visible, visibleSamples: 0, totalSamples: 0, lengthMm: Math.round(len * 1000) / 1000, foreignContacts: 0, foreignOriginContacts: 0, unauthorizedGaps: 1, maxUnauthorizedGapMm: Math.round(Math.max(len, 1) * 1000) / 1000, minWhiteMarginMm: null };
+  }
   const hitAt = (d) => { const lp = lead.getPointAtLength(d); const sp = new DOMPoint(lp.x, lp.y).matrixTransform(m); return topPaintAt(layers, netMap, sp.x, sp.y); };
   const isOwn = (h) => h.kind === "lead" && h.originKey === originKey;
   const startD = len > 0.85 ? 0.805 : 0.01;
   const endD = Math.max(startD, len - 0.005);
   const step = Math.min(0.02, Math.max(0.005, len / 400));
   const rawGaps = [];
-  let gapStart = null, foreignContacts = 0, foreignOriginContacts = 0;
+  let gapStart = null, foreignContacts = 0, foreignOriginContacts = 0, visibleSamples = 0, totalSamples = 0;
   for (let d = startD; d <= endD + 1e-6; d += step) {
     const cd = Math.min(d, endD);
+    totalSamples++;
     const hit = hitAt(cd);
     if (isOwn(hit)) {
+      visibleSamples++;
       if (gapStart !== null) { rawGaps.push({ start: gapStart, end: cd }); gapStart = null; }
       continue;
     }
@@ -125,7 +183,7 @@ function auditLead(lead, ownerIdx, layers, netMap) {
       minWhiteMarginMm = Math.min(minWhiteMarginMm, leftF - gs, ge - rightF);
     }
   }
-  return { att, originKey, net, lengthMm: Math.round(len * 1000) / 1000, foreignContacts, foreignOriginContacts, unauthorizedGaps, maxUnauthorizedGapMm: Math.round(maxUnauthorizedGapMm * 1000) / 1000, minWhiteMarginMm: Number.isFinite(minWhiteMarginMm) ? Math.round(minWhiteMarginMm * 1000) / 1000 : null };
+  return { att, originKey, net, visible, visibleSamples, totalSamples, lengthMm: Math.round(len * 1000) / 1000, foreignContacts, foreignOriginContacts, unauthorizedGaps, maxUnauthorizedGapMm: Math.round(maxUnauthorizedGapMm * 1000) / 1000, minWhiteMarginMm: Number.isFinite(minWhiteMarginMm) ? Math.round(minWhiteMarginMm * 1000) / 1000 : null };
 }`;
 
 const AUDIT_MARKS_FN = `function auditCircuitMarks(owners, layers, netMap) {
@@ -170,7 +228,7 @@ export async function measurePaintedAttachments(page, svg, ir, deviceUid) {
   const dq13Attach = attachmentAudit(geom, ir);
   const dq13Strokes = strokesIncludingAttachments(geom);
   const nets = Object.fromEntries(netLookup(ir));
-  const script = `(() => { ${SELECT_OWNERS_FN} ${COLLECT_LAYERS_FN} ${TOP_PAINT_FN} ${AUDIT_LEAD_FN} ${AUDIT_MARKS_FN}
+  const script = `(() => { ${VISIBILITY_FN} ${SELECT_OWNERS_FN} ${COLLECT_LAYERS_FN} ${TOP_PAINT_FN} ${AUDIT_LEAD_FN} ${AUDIT_MARKS_FN}
     const root = document.querySelector("svg");
     const uid = ${JSON.stringify(deviceUid ?? null)};
     const netMap = ${JSON.stringify(nets)};
@@ -188,16 +246,17 @@ export async function measurePaintedAttachments(page, svg, ir, deviceUid) {
       const groups = Array.from(owner.querySelectorAll("[data-terminal-attachment]")).filter((e) => !e.closest("[data-layout-port]"));
       emittedAttachments += groups.length;
       const leads = Array.from(owner.querySelectorAll('[data-terminal-attachment] path[data-electrical-role="terminal-lead"]')).filter((e) => !e.closest("[data-layout-port]"));
-      for (const lead of leads) rayReports.push(auditLead(lead, oi, layers, netMap));
+      for (const lead of leads) rayReports.push(auditLead(lead, oi, root, layers, netMap));
     }
+    const invisibleLeads = rayReports.filter((r) => !r.visible || r.visibleSamples === 0).length;
     const markAudit = auditCircuitMarks(owners, layers, netMap);
-    return { ownerCount: owners.length, emittedAttachments, svgDeviceAttachments, measuredLeads: rayReports.length, rayReports, ...markAudit };
+    return { ownerCount: owners.length, emittedAttachments, svgDeviceAttachments, measuredLeads: rayReports.length, invisibleLeads, rayReports, ...markAudit };
   })()`;
   const native = await page.evaluate(script);
   return { crossings, dq13Attach, dq13Strokes, native };
 }
 
-function countAdjacentPixels(width, height, rgba, entries) {
+function buildOriginIndexRaster(width, height, rgba, entries) {
   const rgbToEntry = new Map(
     entries.map((entry, idx) => [
       (entry.rgb[0] << 16) | (entry.rgb[1] << 8) | entry.rgb[2],
@@ -205,11 +264,19 @@ function countAdjacentPixels(width, height, rgba, entries) {
     ]),
   );
   const originIdx = new Int32Array(width * height).fill(-1);
+  const colorPixelCounts = new Int32Array(entries.length);
   for (let i = 0; i < width * height; i++) {
     const key = (rgba[i * 4] << 16) | (rgba[i * 4 + 1] << 8) | rgba[i * 4 + 2];
     const idx = rgbToEntry.get(key);
-    if (idx !== undefined) originIdx[i] = idx;
+    if (idx !== undefined) {
+      originIdx[i] = idx;
+      colorPixelCounts[idx]++;
+    }
   }
+  return { originIdx, colorPixelCounts };
+}
+
+function countAdjacentOrigins(width, height, originIdx, entries) {
   let adjacentDistinctOriginPixels = 0;
   let adjacentDistinctNetPixels = 0;
   for (let y = 1; y < height - 1; y++) {
@@ -232,6 +299,83 @@ function countAdjacentPixels(width, height, rgba, entries) {
   return { adjacentDistinctOriginPixels, adjacentDistinctNetPixels };
 }
 
+function hasPixelInWindow(originIdx, width, height, px, py, radius, matchFn) {
+  const x0 = Math.max(0, px - radius);
+  const x1 = Math.min(width - 1, px + radius);
+  const y0 = Math.max(0, py - radius);
+  const y1 = Math.min(height - 1, py + radius);
+  for (let y = y0; y <= y1; y++) {
+    const row = y * width;
+    for (let x = x0; x <= x1; x++) if (matchFn(originIdx[row + x])) return true;
+  }
+  return false;
+}
+
+function auditSingleLeadRaster(ls, originIdx, width, height, clip) {
+  if (!ls.visible || !ls.samples.length)
+    return {
+      att: ls.att,
+      originKey: ls.originKey,
+      visible: ls.visible,
+      totalSamples: ls.samples.length,
+      paintedSamples: 0,
+      missingInkGaps: 1,
+    };
+  const scaleX = width / clip.width;
+  const scaleY = height / clip.height;
+  let paintedSamples = 0;
+  let missingInkGaps = 0;
+  let runLen = 0;
+  let runHasForeign = false;
+  const finishRun = () => {
+    if (runLen >= 2 && !runHasForeign) missingInkGaps++;
+    runLen = 0;
+    runHasForeign = false;
+  };
+  for (const [sx, sy] of ls.samples) {
+    const px = Math.round((sx - clip.x) * scaleX);
+    const py = Math.round((sy - clip.y) * scaleY);
+    const own = hasPixelInWindow(
+      originIdx,
+      width,
+      height,
+      px,
+      py,
+      1,
+      (v) => v === ls.entryIdx,
+    );
+    if (own) {
+      paintedSamples++;
+      finishRun();
+      continue;
+    }
+    runLen++;
+    if (
+      !runHasForeign &&
+      hasPixelInWindow(
+        originIdx,
+        width,
+        height,
+        px,
+        py,
+        2,
+        (v) => v >= 0 && v !== ls.entryIdx,
+      )
+    )
+      runHasForeign = true;
+  }
+  finishRun();
+  if (paintedSamples === 0 && missingInkGaps === 0) missingInkGaps = 1;
+  return {
+    att: ls.att,
+    originKey: ls.originKey,
+    visible: ls.visible,
+    totalSamples: ls.samples.length,
+    paintedSamples,
+    missingInkGaps,
+  };
+}
+
 function unionOwnerBoxes(boxes) {
   let left = Infinity,
     top = Infinity,
@@ -251,7 +395,24 @@ function unionOwnerBoxes(boxes) {
   };
 }
 
-const PROVENANCE_PREP_FN = `function prepareProvenance(uid, netMap) {
+const PROVENANCE_PREP_FN = `function sampleLeadViewportPoints(lead) {
+  const m = lead.getScreenCTM();
+  const len = typeof lead.getTotalLength === "function" ? lead.getTotalLength() : 0;
+  if (!m || len <= 0) return { len, samples: [] };
+  const startD = len > 0.85 ? 0.805 : Math.min(len * 0.1, 0.05);
+  const endD = Math.max(startD, len - 0.05);
+  const span = Math.max(0, endD - startD);
+  const count = Math.max(5, Math.min(600, Math.ceil(span / 0.15) + 1));
+  const samples = [];
+  for (let k = 0; k < count; k++) {
+    const d = count === 1 ? startD : startD + (span * k) / (count - 1);
+    const lp = lead.getPointAtLength(d);
+    const sp = new DOMPoint(lp.x, lp.y).matrixTransform(m);
+    samples.push([sp.x, sp.y]);
+  }
+  return { len, samples };
+}
+function prepareProvenance(uid, netMap) {
   const root = document.querySelector("svg");
   const owners = selectDeviceOwners(root, uid);
   if (!owners.length) return null;
@@ -260,7 +421,8 @@ const PROVENANCE_PREP_FN = `function prepareProvenance(uid, netMap) {
     "text,[data-terminal-marker],[data-circuit-mark],[data-circuit-tag-lane] > g[data-device-tag]",
   ))
     el.setAttribute("visibility", "hidden");
-  const originColor = new Map(), entries = [], distinctNets = new Set(), boxes = [];
+  const originColor = new Map(), originEntryIdx = new Map(), visibleOrigins = new Set();
+  const entries = [], leadSamples = [], distinctNets = new Set(), boxes = [];
   let emittedAttachments = 0, measuredLeads = 0;
   for (let oi = 0; oi < owners.length; oi++) {
     const owner = owners[oi];
@@ -278,13 +440,27 @@ const PROVENANCE_PREP_FN = `function prepareProvenance(uid, netMap) {
         const id = originColor.size + 1;
         const rgb = [id & 255, (id >> 8) & 255, 128];
         originColor.set(originKey, rgb);
+        originEntryIdx.set(originKey, entries.length);
         entries.push({ originKey, net, rgb });
       }
-      const [r, g2, b] = originColor.get(originKey);
-      lead.setAttribute("stroke", "rgb(" + r + "," + g2 + "," + b + ")");
+      const { hasStroke: visible } = elementPaintState(lead, root);
+      const { len, samples } = visible ? sampleLeadViewportPoints(lead) : { len: 0, samples: [] };
+      if (visible) {
+        visibleOrigins.add(originKey);
+        const [r, g2, b] = originColor.get(originKey);
+        lead.setAttribute("stroke", "rgb(" + r + "," + g2 + "," + b + ")");
+      }
+      leadSamples.push({ att, originKey, entryIdx: originEntryIdx.get(originKey), visible, lengthMm: Math.round(len * 1000) / 1000, samples });
+    }
+    for (const stub of owner.querySelectorAll('line[data-source-stub="true"][data-electrical-role="terminal-lead"]')) {
+      const match = sourceStubOrigin(stub, owner, oi);
+      if (!match || !visibleOrigins.has(match.originKey)) continue;
+      if (!elementPaintState(stub, root).hasStroke) continue;
+      const [r, g2, b] = originColor.get(match.originKey);
+      stub.setAttribute("stroke", "rgb(" + r + "," + g2 + "," + b + ")");
     }
   }
-  return { boxes, entries, emittedAttachments, measuredLeads, distinctOrigins: entries.length, distinctNets: distinctNets.size };
+  return { boxes, entries, leadSamples, emittedAttachments, measuredLeads, distinctOrigins: entries.length, distinctNets: distinctNets.size };
 }`;
 
 /** Colour-coded per-physical-origin provenance raster check (distinguishes origins even on shared nets). */
@@ -298,7 +474,7 @@ export async function checkProvenanceRasterSeparation(
   await displaySheet(page, embedded);
   const nets = Object.fromEntries(netLookup(ir));
   const prep = await page.evaluate(
-    `(() => { ${SELECT_OWNERS_FN} ${PROVENANCE_PREP_FN} return prepareProvenance(${JSON.stringify(deviceUid ?? null)}, ${JSON.stringify(nets)}); })()`,
+    `(() => { ${VISIBILITY_FN} ${SELECT_OWNERS_FN} ${PROVENANCE_PREP_FN} return prepareProvenance(${JSON.stringify(deviceUid ?? null)}, ${JSON.stringify(nets)}); })()`,
   );
   if (!prep)
     return {
@@ -308,16 +484,42 @@ export async function checkProvenanceRasterSeparation(
       measuredLeads: 0,
       distinctOrigins: 0,
       distinctNets: 0,
+      paintedOriginColors: 0,
+      missingOriginColors: 0,
+      paintedLeads: 0,
+      unpaintedLeads: 0,
+      leadRasterReports: [],
       error: "Device owner appearance group not found",
     };
-  const png = await page.screenshot({ clip: unionOwnerBoxes(prep.boxes) });
+  const clip = unionOwnerBoxes(prep.boxes);
+  const png = await page.screenshot({ clip });
   const { width, height, rgba } = decodePng(png);
-  const counts = countAdjacentPixels(width, height, rgba, prep.entries);
+  const { originIdx, colorPixelCounts } = buildOriginIndexRaster(
+    width,
+    height,
+    rgba,
+    prep.entries,
+  );
+  const counts = countAdjacentOrigins(width, height, originIdx, prep.entries);
+  let missingOriginColors = 0;
+  for (let i = 0; i < colorPixelCounts.length; i++)
+    if (colorPixelCounts[i] === 0) missingOriginColors++;
+  const leadRasterReports = prep.leadSamples.map((ls) =>
+    auditSingleLeadRaster(ls, originIdx, width, height, clip),
+  );
+  const unpaintedLeads = leadRasterReports.filter(
+    (r) => !r.visible || r.paintedSamples === 0 || r.missingInkGaps > 0,
+  ).length;
   return {
     ...counts,
     emittedAttachments: prep.emittedAttachments,
     measuredLeads: prep.measuredLeads,
     distinctOrigins: prep.distinctOrigins,
     distinctNets: prep.distinctNets,
+    paintedOriginColors: prep.entries.length - missingOriginColors,
+    missingOriginColors,
+    paintedLeads: leadRasterReports.length - unpaintedLeads,
+    unpaintedLeads,
+    leadRasterReports,
   };
 }

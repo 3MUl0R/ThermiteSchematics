@@ -51,6 +51,60 @@ function assertCrossingOraclePass(m, raster, expectedLeads, label) {
   expect(raster.measuredLeads, label).toBe(m.native.measuredLeads);
   expect(raster.adjacentDistinctOriginPixels, label).toBe(0);
   expect(raster.adjacentDistinctNetPixels, label).toBe(0);
+  expect(raster.missingOriginColors, label).toBe(0);
+  expect(raster.unpaintedLeads, label).toBe(0);
+}
+
+function buildVisibilityMutations(baseSvg) {
+  const firstLeadRe =
+    /(<path data-electrical-role="terminal-lead"[^>]*)(stroke="#17212b")/;
+  expect(firstLeadRe.test(baseSvg)).toBe(true);
+  let seen = 0;
+  const oneBranchHidden = baseSvg.replace(
+    /<path data-electrical-role="terminal-lead"/g,
+    (match) => (++seen === 3 ? `${match} visibility="hidden"` : match),
+  );
+  expect(seen).toBe(4);
+  return [
+    {
+      name: "visibility-hidden",
+      svg: baseSvg.replace(firstLeadRe, '$1visibility="hidden" $2'),
+      expectMissingColor: true,
+    },
+    {
+      name: "display-none",
+      svg: baseSvg.replace(firstLeadRe, '$1display="none" $2'),
+      expectMissingColor: true,
+    },
+    {
+      name: "opacity-0",
+      svg: baseSvg.replace(firstLeadRe, '$1opacity="0" $2'),
+      expectMissingColor: true,
+    },
+    {
+      name: "stroke-opacity-0",
+      svg: baseSvg.replace(firstLeadRe, '$1stroke-opacity="0" $2'),
+      expectMissingColor: true,
+    },
+    {
+      name: "stroke-none",
+      svg: baseSvg.replace(firstLeadRe, '$1stroke="none"'),
+      expectMissingColor: true,
+    },
+    {
+      name: "white-rect-cover",
+      svg: baseSvg.replace(
+        "</svg>",
+        '<rect x="0" y="0" width="1000" height="1000" fill="white" stroke="none"/></svg>',
+      ),
+      expectMissingColor: true,
+    },
+    {
+      name: "shared-origin-one-branch-hidden",
+      svg: oneBranchHidden,
+      expectMissingColor: false,
+    },
+  ];
 }
 
 describe("contact-attachment cross-side & dense separation (Chromium oracle)", () => {
@@ -148,4 +202,46 @@ describe("contact-attachment cross-side & dense separation (Chromium oracle)", (
     expect(raster.adjacentDistinctOriginPixels).toBeGreaterThan(0);
     expect(raster.adjacentDistinctNetPixels).toBe(0);
   });
+
+  it("negative controls: fails on hidden, display-none, opacity-0, stroke-opacity-0, stroke-none, white-rect-occluded, and shared-origin hidden-branch leads (#672)", async () => {
+    const f = await compileRelayFixture({
+      name: "oracle-visibility-controls",
+      rows: [{ key: "c1", state: "open", terminals: ["14", "A1"] }],
+      includeCoil: true,
+      flow: "left-to-right",
+      layout: "compact",
+      page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+    });
+    cleanups.push(f.cleanup);
+    const res = await renderSchematicPacket(f.ir, f.request);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const r1 = f.ir.devices.find((d) => d.designation === "R1");
+    for (const mut of buildVisibilityMutations(res.value.sheets[0].svg)) {
+      const m = await measurePaintedAttachments(page, mut.svg, f.ir, r1.uid);
+      const r = await checkProvenanceRasterSeparation(
+        page,
+        mut.svg,
+        f.ir,
+        r1.uid,
+      );
+      const totalGaps = m.native.rayReports.reduce(
+        (s, x) => s + x.unauthorizedGaps,
+        0,
+      );
+      expect(
+        totalGaps + (m.native.invisibleLeads ?? 0),
+        `${mut.name}: DOM paint oracle must fail`,
+      ).toBeGreaterThan(0);
+      expect(
+        r.unpaintedLeads,
+        `${mut.name}: raster per-lead check must fail`,
+      ).toBeGreaterThan(0);
+      if (mut.expectMissingColor)
+        expect(
+          r.missingOriginColors,
+          `${mut.name}: raster per-color check must fail`,
+        ).toBeGreaterThan(0);
+    }
+  }, 60_000);
 });

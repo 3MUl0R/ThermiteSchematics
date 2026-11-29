@@ -71,6 +71,8 @@ function assertOraclePass(m, raster, expectedLeads, label) {
     expect(raster.distinctOrigins, label).toBeGreaterThan(0);
     expect(raster.adjacentDistinctOriginPixels, label).toBe(0);
     expect(raster.adjacentDistinctNetPixels, label).toBe(0);
+    expect(raster.missingOriginColors, label).toBe(0);
+    expect(raster.unpaintedLeads, label).toBe(0);
   }
 }
 
@@ -189,6 +191,48 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
       const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
       const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
       assertOraclePass(m, r, 4, `shared-a1-2fn-${flow}`);
+    }
+  });
+
+  it("paints continuous contact leads on shared-origin contact + input channel, interface (A1,X2), and source in compact LTR and TTB tabloid (#672)", async () => {
+    const scenarios = [
+      {
+        tag: "input-channel",
+        extraFunctions: [
+          {
+            key: "ch1",
+            kind: "channel",
+            direction: "input",
+            terminals: ["A1"],
+          },
+        ],
+      },
+      {
+        tag: "interface",
+        extraFunctions: [
+          { key: "iface", kind: "other", terminals: ["A1", "X2"] },
+        ],
+      },
+      {
+        tag: "source",
+        extraFunctions: [{ key: "src", kind: "source", terminals: ["A1"] }],
+      },
+    ];
+    for (const sc of scenarios) {
+      for (const flow of ["left-to-right", "top-to-bottom"]) {
+        const { f, svg, r1Uid } = await runFixture({
+          name: `shared-a1-${sc.tag}-oracle-${flow}`,
+          symbol: "thermite:io-module",
+          rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
+          extraFunctions: sc.extraFunctions,
+          flow,
+          layout: "compact",
+          page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+        });
+        const m = await measurePaintedAttachments(page, svg, f.ir, r1Uid);
+        const r = await checkProvenanceRasterSeparation(page, svg, f.ir, r1Uid);
+        assertOraclePass(m, r, 2, `shared-a1-${sc.tag}-${flow}`);
+      }
     }
   });
 });
