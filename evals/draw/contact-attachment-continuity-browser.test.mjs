@@ -46,6 +46,7 @@ function assertOraclePass(m, raster, expectedLeads, label) {
   expect(m.native.measuredLeads, label).toBeGreaterThan(0);
   expect(m.native.measuredLeads, label).toBe(m.native.emittedAttachments);
   expect(m.native.measuredLeads, label).toBe(m.native.svgDeviceAttachments);
+  expect(m.native.unmeasuredLeads ?? 0, label).toBe(0);
   if (expectedLeads !== undefined)
     expect(m.native.measuredLeads, label).toBe(expectedLeads);
   expect(m.native.marksSampled, label).toBeGreaterThan(0);
@@ -217,12 +218,20 @@ describe("contact-attachment continuity & label clearance (Chromium oracle)", ()
         tag: "source",
         extraFunctions: [{ key: "src", kind: "source", terminals: ["A1"] }],
       },
+      {
+        tag: "source-2term",
+        circuitSymbols: { src: "source" },
+        extraFunctions: [
+          { key: "src", kind: "source", terminals: ["A1", "X2"] },
+        ],
+      },
     ];
     for (const sc of scenarios) {
       for (const flow of ["left-to-right", "top-to-bottom"]) {
         const { f, svg, r1Uid } = await runFixture({
           name: `shared-a1-${sc.tag}-oracle-${flow}`,
           symbol: "thermite:io-module",
+          ...(sc.circuitSymbols ? { circuitSymbols: sc.circuitSymbols } : {}),
           rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
           extraFunctions: sc.extraFunctions,
           flow,

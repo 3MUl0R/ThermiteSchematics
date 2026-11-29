@@ -32,6 +32,7 @@ function assertCrossingOraclePass(m, raster, expectedLeads, label) {
   expect(m.native.measuredLeads, label).toBeGreaterThan(0);
   expect(m.native.measuredLeads, label).toBe(m.native.emittedAttachments);
   expect(m.native.measuredLeads, label).toBe(m.native.svgDeviceAttachments);
+  expect(m.native.unmeasuredLeads ?? 0, label).toBe(0);
   if (expectedLeads !== undefined)
     expect(m.native.measuredLeads, label).toBe(expectedLeads);
   expect(m.native.marksSampled, label).toBeGreaterThan(0);
@@ -53,6 +54,49 @@ function assertCrossingOraclePass(m, raster, expectedLeads, label) {
   expect(raster.adjacentDistinctNetPixels, label).toBe(0);
   expect(raster.missingOriginColors, label).toBe(0);
   expect(raster.unpaintedLeads, label).toBe(0);
+}
+
+function buildPartialOcclusionMutations(baseSvg) {
+  const lead14Re =
+    /(<g data-terminal-attachment="\[&quot;[^&]+&quot;,&quot;14&quot;\]"[^>]*>)(<path data-electrical-role="terminal-lead" d="M 0 5\.5 L 9 5\.5"[^>]*\/>)/;
+  expect(lead14Re.test(baseSvg)).toBe(true);
+  const clipDefs =
+    '<defs><clipPath id="partial-cut-030"><rect x="-10" y="-10" width="14.35" height="30"/><rect x="4.65" y="-10" width="20" height="30"/></clipPath></defs>';
+  const maskDefs =
+    '<defs><mask id="partial-mask-030"><rect x="-10" y="-10" width="50" height="30" fill="white"/><rect x="4.35" y="-10" width="0.30" height="30" fill="black"/></mask></defs>';
+  return [
+    {
+      name: "partial-clip-030mm",
+      svg: baseSvg
+        .replace("</svg>", `${clipDefs}</svg>`)
+        .replace(
+          lead14Re,
+          (_, g, p) =>
+            `${g}${p.replace("<path ", '<path clip-path="url(#partial-cut-030)" ')}`,
+        ),
+      expectUnmeasured: true,
+    },
+    {
+      name: "partial-mask-030mm",
+      svg: baseSvg
+        .replace("</svg>", `${maskDefs}</svg>`)
+        .replace(
+          lead14Re,
+          (_, g, p) =>
+            `${g}${p.replace("<path ", '<path mask="url(#partial-mask-030)" ')}`,
+        ),
+      expectUnmeasured: true,
+    },
+    {
+      name: "partial-white-rect-030mm",
+      svg: baseSvg.replace(
+        lead14Re,
+        (_, g, p) =>
+          `${g}${p}<rect x="4.35" y="4.5" width="0.30" height="2" fill="white" stroke="none"/>`,
+      ),
+      expectUnmeasured: false,
+    },
+  ];
 }
 
 function buildVisibilityMutations(baseSvg) {
@@ -243,5 +287,67 @@ describe("contact-attachment cross-side & dense separation (Chromium oracle)", (
           `${mut.name}: raster per-color check must fail`,
         ).toBeGreaterThan(0);
     }
+  }, 60_000);
+
+  it("negative controls: fails on 0.30 mm partial clip-path, partial mask, partial white-rect cover, and foreign dark mark overlap (#672)", async () => {
+    const f = await compileRelayFixture({
+      name: "oracle-partial-occlusion-controls",
+      rows: [{ key: "c1", state: "open", terminals: ["14", "A1"] }],
+      includeCoil: true,
+      flow: "left-to-right",
+      layout: "compact",
+      page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+    });
+    cleanups.push(f.cleanup);
+    const res = await renderSchematicPacket(f.ir, f.request);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const r1 = f.ir.devices.find((d) => d.designation === "R1");
+    for (const mut of buildPartialOcclusionMutations(res.value.sheets[0].svg)) {
+      const m = await measurePaintedAttachments(page, mut.svg, f.ir, r1.uid);
+      const r = await checkProvenanceRasterSeparation(
+        page,
+        mut.svg,
+        f.ir,
+        r1.uid,
+      );
+      if (mut.expectUnmeasured) {
+        expect(
+          m.native.unmeasuredLeads,
+          `${mut.name}: DOM must fail closed with unmeasured lead`,
+        ).toBeGreaterThan(0);
+        expect(
+          m.native.measuredLeads,
+          `${mut.name}: measuredLeads must be < emittedAttachments`,
+        ).toBeLessThan(m.native.emittedAttachments);
+      } else {
+        const gaps = m.native.rayReports.reduce(
+          (s, x) => s + x.unauthorizedGaps,
+          0,
+        );
+        expect(
+          gaps,
+          `${mut.name}: DOM must detect white-rect gap`,
+        ).toBeGreaterThan(0);
+      }
+      expect(
+        r.unpaintedLeads,
+        `${mut.name}: dense raster check must detect 0.30 mm cut`,
+      ).toBeGreaterThan(0);
+    }
+    const foreignMarkSvg = res.value.sheets[0].svg.replace(
+      /(<g data-function-key="c1"[^>]*>)/,
+      '$1<g data-circuit-mark="dc-output"><rect data-electrical-role="functional-boundary" x="9.667" y="4" width="6.667" height="10" fill="none" stroke="#17212b" stroke-width="0.35"/></g>',
+    );
+    const fm = await measurePaintedAttachments(
+      page,
+      foreignMarkSvg,
+      f.ir,
+      r1.uid,
+    );
+    expect(
+      fm.native.markViolations,
+      "foreign dark mark overlapping contact conductive legs must fail mark audit",
+    ).toBeGreaterThan(0);
   }, 60_000);
 });

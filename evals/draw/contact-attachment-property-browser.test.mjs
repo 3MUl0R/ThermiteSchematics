@@ -32,6 +32,7 @@ async function assertSheetPaintedOracle(svg, ir, r1Uid, label) {
   const r = await checkProvenanceRasterSeparation(page, svg, ir, r1Uid);
   expect(m.native.error, label).toBeUndefined();
   expect(m.native.measuredLeads, label).toBe(m.native.emittedAttachments);
+  expect(m.native.unmeasuredLeads ?? 0, label).toBe(0);
   expect(m.native.invisibleLeads, label).toBe(0);
   expect(m.native.markViolations, label).toBe(0);
   expect(m.crossings, label).toHaveLength(0);
@@ -68,6 +69,7 @@ describe("contact-attachment 64-case property matrix (Chromium painted continuit
     const auditedSizes = new Set();
     const auditedFlows = new Set();
     const auditedMixed = new Set();
+    const fourContactCommons = new Set();
     let fourContactCases = 0;
     for (const { idx, tc } of subset) {
       const { options, expectedLeads } = buildMatrixFixtureOptions(tc, idx);
@@ -93,16 +95,20 @@ describe("contact-attachment 64-case property matrix (Chromium painted continuit
       auditedSizes.add(tc.size);
       auditedFlows.add(tc.flow);
       auditedMixed.add(tc.mixedFunction);
-      if (tc.contactsPerCommon === 4) fourContactCases++;
+      if (tc.contactsPerCommon === 4) {
+        fourContactCases++;
+        fourContactCommons.add(tc.commons);
+      }
     }
     const elapsedMs = Math.round(performance.now() - t0);
     console.log(
       `[property-matrix-browser] stratified=${subset.length}/64 leads=${totalLeadsAudited} fourContact=${fourContactCases} elapsedMs=${elapsedMs}`,
     );
     expect(auditedCommons.size).toBe(8);
+    expect(fourContactCommons.size).toBe(8);
     expect(auditedSizes.size).toBe(4);
     expect(auditedFlows.size).toBe(2);
-    expect(fourContactCases).toBeGreaterThanOrEqual(8);
+    expect(fourContactCases).toBeGreaterThanOrEqual(16);
     expect(auditedMixed).toEqual(
       new Set(["none", "coil", "channel", "interface", "source"]),
     );

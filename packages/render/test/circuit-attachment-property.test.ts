@@ -172,14 +172,42 @@ function assertSvgGeometryAndClearance(
   expect(totalLeads, `${label}: lead coverage`).toBe(expectedLeads);
 }
 
+function assertFourContactCoveragePerCount(
+  cases: readonly {
+    readonly commons: number;
+    readonly flow: "left-to-right" | "top-to-bottom";
+    readonly contactsPerCommon: number;
+  }[],
+  expectedCounts: readonly number[],
+  label: string,
+): void {
+  for (const count of expectedCounts) {
+    const fourCases = cases.filter(
+      (c) => c.commons === count && c.contactsPerCommon === 4,
+    );
+    expect(
+      fourCases.length,
+      `${label}: commons=${count} must have >=2 four-contact cases`,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      new Set(fourCases.map((c) => c.flow)),
+      `${label}: commons=${count} four-contact cases must cover both flows`,
+    ).toEqual(new Set(["left-to-right", "top-to-bottom"]));
+  }
+}
+
 describe("contact-attachment complete 64-case + stress property matrix (#672)", () => {
   const matrix = generatePropertyMatrix();
   const stress = generateStressMatrix();
 
-  it("covers all 64 (common counts 1-8 x LTR/TTB x letter/a4/tabloid/a3) with 4 contacts/common and mixed-function origins", async () => {
+  it("covers all 64 (common counts 1-8 x LTR/TTB x letter/a4/tabloid/a3) with >=2 four-contact cases across both flows per count", async () => {
     expect(matrix).toHaveLength(64);
     expect(new Set(matrix.map((m) => m.commons)).size).toBe(8);
-    expect(matrix.some((m) => m.contactsPerCommon === 4)).toBe(true);
+    assertFourContactCoveragePerCount(
+      matrix,
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      "matrix",
+    );
     expect(new Set(matrix.map((m) => m.mixedFunction))).toEqual(
       new Set(["none", "coil", "channel", "interface", "source"]),
     );
@@ -224,9 +252,8 @@ describe("contact-attachment complete 64-case + stress property matrix (#672)", 
     );
   }, 90_000);
 
-  it("handles stress counts 12 and 16 deterministically with valid SVG clearance or bounded R006", async () => {
-    expect(stress.some((s) => s.commons === 12)).toBe(true);
-    expect(stress.some((s) => s.commons === 16)).toBe(true);
+  it("handles stress counts 12 and 16 with >=2 four-contact cases across both flows per count and bounded runtime", async () => {
+    assertFourContactCoveragePerCount(stress, [12, 16], "stress");
     for (const [idx, tc] of stress.entries()) {
       const { options, expectedLeads } = buildMatrixFixtureOptions(
         tc,
@@ -256,6 +283,76 @@ describe("contact-attachment complete 64-case + stress property matrix (#672)", 
         expect(a.value.sheets.map((s) => s.svg)).toEqual(
           b.value.sheets.map((s) => s.svg),
         );
+    }
+  }, 60_000);
+
+  it("retains compatibility on all four 3ce1caee-passing dense cases from round-1 review (#672)", async () => {
+    const compatCases = [
+      {
+        id: "m-6c-2r-left-to-right-tabloid-standard",
+        seed: 42,
+        commons: 6,
+        flow: "left-to-right" as const,
+        size: "tabloid" as const,
+        layout: "standard" as const,
+        tieSameNet: false,
+      },
+      {
+        id: "m-7c-2r-left-to-right-a4-standard",
+        seed: 49,
+        commons: 7,
+        flow: "left-to-right" as const,
+        size: "a4" as const,
+        layout: "standard" as const,
+        tieSameNet: false,
+      },
+      {
+        id: "m-7c-2r-top-to-bottom-a3-compact",
+        seed: 55,
+        commons: 7,
+        flow: "top-to-bottom" as const,
+        size: "a3" as const,
+        layout: "compact" as const,
+        tieSameNet: false,
+      },
+      {
+        id: "stress-12c-top-to-bottom-tabloid-x",
+        seed: 1001,
+        commons: 12,
+        flow: "top-to-bottom" as const,
+        size: "tabloid" as const,
+        layout: "compact" as const,
+        tieSameNet: false,
+      },
+    ];
+    for (const c of compatCases) {
+      const { options, expectedLeads } = buildMatrixFixtureOptions(
+        {
+          id: c.id,
+          commons: c.commons,
+          flow: c.flow,
+          size: c.size,
+          orientation: "landscape",
+          layout: c.layout,
+          crossSide: true,
+          tieSameNet: c.tieSameNet,
+          longLabels: false,
+          mixedFunction: "none",
+          contactsPerCommon: 2,
+        },
+        c.seed,
+      );
+      const f = await compileRelayFixture(options);
+      cleanups.push(f.cleanup);
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${c.id}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets, c.id).toHaveLength(1);
+      assertSvgGeometryAndClearance(
+        res.value.sheets.map((s) => s.svg),
+        expectedLeads,
+        c.id,
+      );
     }
   }, 60_000);
 });

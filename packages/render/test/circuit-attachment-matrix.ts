@@ -35,8 +35,11 @@ function mulberry32(seed: number): () => number {
 function contactsCountFor(commons: number, fi: number, si: number): number {
   if (commons === 1) return 4;
   if (commons === 2) return (fi + si) % 2 === 0 ? 4 : 3;
-  if (commons === 3) return [4, 3, 2][(fi + si) % 3] ?? 2;
-  if (commons === 4) return si >= 2 ? ((fi + si) % 2 === 0 ? 4 : 3) : 2;
+  // Every common count 3..8 has at least two 4-contact cases across both flows
+  // (a3 in both LTR and TTB, plus tabloid alternating 4/3) while varying 2/3/4 density.
+  if (si === 3) return 4;
+  if (si === 2) return (fi + commons) % 2 === 0 ? 4 : 3;
+  if (si === 1) return (fi + commons) % 2 === 0 ? 3 : 2;
   return 2;
 }
 
@@ -103,8 +106,8 @@ export function selectStratifiedPaintedSubset(
   matrix: readonly MatrixCase[],
 ): readonly { readonly idx: number; readonly tc: MatrixCase }[] {
   const indices = [
-    0, 2, 5, 7, 8, 10, 13, 15, 16, 17, 22, 23, 24, 25, 30, 31, 32, 33, 38, 39,
-    40, 41, 46, 47, 50, 52, 53, 54, 56, 61, 62, 63,
+    0, 2, 5, 7, 8, 10, 13, 15, 16, 19, 21, 23, 24, 26, 29, 31, 32, 35, 37, 38,
+    40, 45, 46, 47, 49, 52, 54, 55, 56, 61, 62, 63,
   ];
   return indices.map((idx) => {
     const tc = matrix[idx];
@@ -129,7 +132,7 @@ export function generateStressMatrix(): MatrixCase[] {
     [16, "left-to-right", "a3", true],
   ];
   return specs.map(([commons, flow, size, crossSide]) => ({
-    id: `stress-${commons}c-${flow}-${size}${crossSide ? "-x" : ""}`,
+    id: `stress-${commons}c-4r-${flow}-${size}${crossSide ? "-x" : ""}`,
     commons,
     flow,
     size,
@@ -139,7 +142,7 @@ export function generateStressMatrix(): MatrixCase[] {
     tieSameNet: false,
     longLabels: false,
     mixedFunction: "none",
-    contactsPerCommon: 2,
+    contactsPerCommon: 4,
     stress: true,
   }));
 }
