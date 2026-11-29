@@ -566,6 +566,37 @@ export function circuitTerminal(
   return `<circle data-terminal-marker="true" cx="${n(x)}" cy="${n(y)}" r=".65" fill="${connected ? "#17212b" : "white"}" stroke="#17212b" stroke-width=".3"/>`;
 }
 
+/** Exact lead segments painted by circuitMotor / circuitMotorVertical for obstacle reservation. */
+export function circuitMotorLeadSegments(
+  width: number,
+  cx: number,
+  cy: number,
+  span: number,
+  pinCoords: readonly number[],
+  vertical: boolean,
+): readonly (readonly [
+  { readonly x: number; readonly y: number },
+  { readonly x: number; readonly y: number },
+])[] {
+  const r = vertical
+    ? Math.max(5, span / 2 - 2)
+    : Math.min(width / 2 - 2, Math.max(5, span / 2 - 2));
+  const leadRadius = r + PRINTABLE_SYMBOL_POLICY.circularStubGapMm;
+  return pinCoords.map((coord) => {
+    const delta = Math.max(-r, Math.min(r, coord - (vertical ? cx : cy)));
+    const offset = Math.sqrt(leadRadius ** 2 - delta ** 2);
+    return vertical
+      ? [
+          { x: coord, y: 0 },
+          { x: coord, y: cy - offset },
+        ]
+      : [
+          { x: 0, y: coord },
+          { x: cx - offset, y: coord },
+        ];
+  });
+}
+
 /** The motor face stays clear of the independent incoming leads. */
 export function circuitMotor(
   width: number,
@@ -576,14 +607,13 @@ export function circuitMotor(
 ): string {
   const cx = width / 2,
     cy = top + span / 2,
-    r = Math.min(width / 2 - 2, Math.max(5, span / 2 - 2)),
-    leadRadius = r + PRINTABLE_SYMBOL_POLICY.circularStubGapMm;
-  return `<g data-circuit-mark="motor" stroke="#17212b" stroke-width="${n(PRINTABLE_SYMBOL_POLICY.conductorStrokeMm)}" fill="none"><circle data-electrical-role="functional-boundary" cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}"/>${portYs
-    .map((y) => {
-      const dy = Math.max(-r, Math.min(r, y - cy)),
-        x = cx - Math.sqrt(leadRadius ** 2 - dy ** 2);
-      return `<line data-electrical-role="terminal-lead" x1="0" y1="${n(y)}" x2="${n(x)}" y2="${n(y)}"/>`;
-    })
+    r = Math.min(width / 2 - 2, Math.max(5, span / 2 - 2));
+  const leads = circuitMotorLeadSegments(width, cx, cy, span, portYs, false);
+  return `<g data-circuit-mark="motor" stroke="#17212b" stroke-width="${n(PRINTABLE_SYMBOL_POLICY.conductorStrokeMm)}" fill="none"><circle data-electrical-role="functional-boundary" cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}"/>${leads
+    .map(
+      ([a, b]) =>
+        `<line data-electrical-role="terminal-lead" x1="${n(a.x)}" y1="${n(a.y)}" x2="${n(b.x)}" y2="${n(b.y)}"/>`,
+    )
     .join(
       "",
     )}<text data-text-role="body" x="${n(cx)}" y="${n(cy + 1.2)}" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="3.5" text-anchor="middle" stroke="none" fill="#17212b">${motorLegend(threePhase)[0]}</text>${threePhase ? `<text data-text-role="body" x="${n(cx)}" y="${n(cy + 5)}" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="2.5" text-anchor="middle" stroke="none" fill="#17212b">3~</text>` : ""}</g>`;
@@ -596,14 +626,13 @@ export function circuitMotorVertical(
   portXs: readonly number[],
   threePhase = false,
 ): string {
-  const r = Math.max(5, span / 2 - 2),
-    leadRadius = r + PRINTABLE_SYMBOL_POLICY.circularStubGapMm;
-  return `<g data-circuit-mark="motor" stroke="#17212b" stroke-width="${n(PRINTABLE_SYMBOL_POLICY.conductorStrokeMm)}" fill="none"><circle data-electrical-role="functional-boundary" cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}"/>${portXs
-    .map((x) => {
-      const dx = Math.max(-r, Math.min(r, x - cx)),
-        y = cy - Math.sqrt(leadRadius ** 2 - dx ** 2);
-      return `<line data-electrical-role="terminal-lead" x1="${n(x)}" y1="0" x2="${n(x)}" y2="${n(y)}"/>`;
-    })
+  const r = Math.max(5, span / 2 - 2);
+  const leads = circuitMotorLeadSegments(0, cx, cy, span, portXs, true);
+  return `<g data-circuit-mark="motor" stroke="#17212b" stroke-width="${n(PRINTABLE_SYMBOL_POLICY.conductorStrokeMm)}" fill="none"><circle data-electrical-role="functional-boundary" cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}"/>${leads
+    .map(
+      ([a, b]) =>
+        `<line data-electrical-role="terminal-lead" x1="${n(a.x)}" y1="${n(a.y)}" x2="${n(b.x)}" y2="${n(b.y)}"/>`,
+    )
     .join(
       "",
     )}<text data-text-role="body" x="${n(cx)}" y="${n(cy + 1.2)}" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="3.5" text-anchor="middle" stroke="none" fill="#17212b">${motorLegend(threePhase)[0]}</text>${threePhase ? `<text data-text-role="body" x="${n(cx)}" y="${n(cy + 5)}" font-family="Thermite Sans, Thermite Math, sans-serif" font-size="2.5" text-anchor="middle" stroke="none" fill="#17212b">3~</text>` : ""}</g>`;

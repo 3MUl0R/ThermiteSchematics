@@ -14,9 +14,19 @@ export interface RelayContactRowSpec {
   readonly terminals: readonly [string, string];
 }
 
+export interface ExtraFunctionSpec {
+  readonly key: string;
+  readonly kind: "channel" | "other" | "source" | "load" | "coil";
+  readonly terminals: readonly string[];
+  readonly direction?: "input" | "output";
+}
+
 export interface RelayFixtureOptions {
   readonly name: string;
   readonly rows: readonly RelayContactRowSpec[];
+  readonly extraFunctions?: readonly ExtraFunctionSpec[];
+  readonly symbol?: string;
+  readonly circuitSymbols?: Readonly<Record<string, string>>;
   readonly extraWires?: Readonly<Record<string, number>>;
   readonly selectedConductors?: readonly string[];
   readonly jumpers?: readonly (readonly [string, string])[];
@@ -52,6 +62,8 @@ function buildTypes(options: RelayFixtureOptions) {
     keys.add(coilTerms[0]);
     keys.add(coilTerms[1]);
   }
+  for (const extra of options.extraFunctions ?? [])
+    for (const term of extra.terminals) keys.add(term);
   const terminals = Object.fromEntries(
     [...keys].map((k) => [k, { connection_policy: "shared" }]),
   );
@@ -63,12 +75,21 @@ function buildTypes(options: RelayFixtureOptions) {
   );
   if (options.includeCoil)
     functions.coil = { kind: "coil", terminals: [...coilTerms] };
+  for (const extra of options.extraFunctions ?? [])
+    functions[extra.key] = {
+      kind: extra.kind,
+      terminals: [...extra.terminals],
+      ...(extra.direction ? { direction: extra.direction } : {}),
+    };
   return {
     types: [
       {
         kind: "device_type",
         id: "synth:relay",
-        symbol: "thermite:relay",
+        symbol: options.symbol ?? "thermite:relay",
+        ...(options.circuitSymbols
+          ? { circuitSymbols: options.circuitSymbols }
+          : {}),
         terminals,
         functions,
       },
@@ -172,6 +193,10 @@ export async function compileRelayFixture(
     ...(options.includeCoil
       ? [{ device: { by: "designation" as const, value: "R1" }, key: "coil" }]
       : []),
+    ...(options.extraFunctions ?? []).map((e) => ({
+      device: { by: "designation" as const, value: "R1" },
+      key: e.key,
+    })),
   ];
   const request: SchematicPacketRequest = {
     format: "schematic-packet-request/0.1",

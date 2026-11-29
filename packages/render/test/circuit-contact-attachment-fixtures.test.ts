@@ -281,4 +281,101 @@ describe("contact-attachment acceptance fixtures", () => {
       expect(svg, flow).not.toContain('stroke="white" stroke-width=".8"');
     }
   });
+
+  it("renders contact(A1,14) + generic input channel(A1) in compact LTR and TTB tabloid (#672)", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-input-channel-${flow}`,
+        symbol: "thermite:io-module",
+        rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
+        extraFunctions: [
+          {
+            key: "ch1",
+            kind: "channel",
+            direction: "input",
+            terminals: ["A1"],
+          },
+        ],
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets).toHaveLength(1);
+      expect(
+        attachmentPaths(res.value.sheets[0]?.svg ?? ""),
+        flow,
+      ).toHaveLength(2);
+    }
+  });
+
+  it("renders contact(A1,14) + generic interface(A1,X2) in compact LTR and TTB tabloid (#672)", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-interface-${flow}`,
+        symbol: "thermite:io-module",
+        rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
+        extraFunctions: [
+          { key: "iface", kind: "other", terminals: ["A1", "X2"] },
+        ],
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets).toHaveLength(1);
+      expect(
+        attachmentPaths(res.value.sheets[0]?.svg ?? ""),
+        flow,
+      ).toHaveLength(2);
+    }
+  });
+
+  it("renders contact(A1,14) + source(A1) in compact LTR and TTB tabloid (#672)", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-source-${flow}`,
+        symbol: "thermite:io-module",
+        rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
+        extraFunctions: [{ key: "src", kind: "source", terminals: ["A1"] }],
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: ${res.ok ? "" : res.error.message}`).toBe(true);
+      if (!res.ok) continue;
+      expect(res.value.sheets).toHaveLength(1);
+      expect(
+        attachmentPaths(res.value.sheets[0]?.svg ?? ""),
+        flow,
+      ).toHaveLength(2);
+    }
+  });
+
+  it("still refuses contact(A1,14) + motor(A1,U2) overlap with R006 in compact LTR and TTB tabloid (#672)", async () => {
+    for (const flow of ["left-to-right", "top-to-bottom"] as const) {
+      const f = await compileTracked({
+        name: `shared-a1-motor-${flow}`,
+        symbol: "thermite:io-module",
+        circuitSymbols: { mtr: "motor" },
+        rows: [{ key: "c1", state: "open", terminals: ["A1", "14"] }],
+        extraFunctions: [{ key: "mtr", kind: "load", terminals: ["A1", "U2"] }],
+        flow,
+        layout: "compact",
+        page: { size: "tabloid", orientation: "landscape", marginMm: 10 },
+      });
+      const res = await renderSchematicPacket(f.ir, f.request);
+      expect(res.ok, `${flow}: motor overlap must refuse`).toBe(false);
+      if (!res.ok) {
+        expect(res.error.code, flow).toBe("R006");
+        expect(res.error.reason, flow).toBe("unprintable-layout");
+        expect(res.error.details?.attachmentCapacity, flow).toBeDefined();
+      }
+    }
+  });
 });

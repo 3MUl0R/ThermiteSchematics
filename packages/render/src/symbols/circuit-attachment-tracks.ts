@@ -9,12 +9,17 @@ import {
   type AttachmentCapacityFailure,
   type AttachmentCrossing,
   type AttachmentDemand,
+  type AttachmentExhaustedBudget,
   type AttachmentObstacle,
   type AttachmentObstacleKind,
   type AttachmentPlanResult,
   type AttachmentPoint,
+  type AttachmentSearchBudgetKind,
+  type AttachmentSegment,
+  type AttachmentTree,
   type NodeAttachmentPlan,
   type PlannedDemandRoute,
+  type ValidationBudgetCounter,
 } from "./circuit-attachment-types.js";
 import {
   buildAttachmentBands,
@@ -26,7 +31,6 @@ import {
   type OriginGroup,
 } from "./circuit-attachment-candidates.js";
 import {
-  buildAttachmentTrees,
   prepareObstacles,
   validateAttachmentPlan,
   validateIncrementalOriginCrossings,
@@ -37,6 +41,7 @@ import {
   canonicalizeOrthogonalPath,
   isEntrySide,
   perpendicularInteriorIntersection,
+  polylineSegments,
   roundCoord,
   roundPoint,
   toUV,
@@ -63,16 +68,26 @@ interface SearchState {
   readonly allowCrossings: boolean;
   readonly obstacles: readonly AttachmentObstacle[];
   readonly searchBudget: number;
-  readonly validationBudget: {
-    ops: number;
-    readonly limit: number;
-    hit: boolean;
-  };
+  readonly validationBudget: ValidationBudgetCounter;
   readonly candidateAttempts: number;
   candidatesExplored: number;
   backtracks: number;
-  searchLimitHit: boolean;
+  exhaustedBudget?: AttachmentExhaustedBudget;
   blockedGroup?: OriginGroup;
+}
+
+const BUDGET_LABELS: Readonly<Record<AttachmentSearchBudgetKind, string>> = {
+  "candidate-attempts": "candidate attempts",
+  "validation-operations": "validation operations",
+  "search-assignments": "search assignments",
+};
+
+function recordBudgetHit(
+  state: SearchState,
+  kind: AttachmentSearchBudgetKind,
+  limit: number,
+): void {
+  state.exhaustedBudget ??= { kind, limit };
 }
 
 interface IncrementalPlaced {
@@ -166,7 +181,11 @@ function pairCompatible(
       if (a.demand.originKey === b.demand.originKey) continue;
       if (++state.validationBudget.ops > state.validationBudget.limit) {
         state.validationBudget.hit = true;
-        state.searchLimitHit = true;
+        recordBudgetHit(
+          state,
+          "validation-operations",
+          state.validationBudget.limit,
+        );
         return { ok: false, crossingCount };
       }
       if (
@@ -190,7 +209,7 @@ function scoreCandidates(
 ): { tree: CandidateTree; crossings: number }[] {
   const scored: { tree: CandidateTree; crossings: number }[] = [];
   for (const tree of raw) {
-    if (state.searchLimitHit) break;
+    if (state.exhaustedBudget) break;
     const check = pairCompatible(tree, placedOccs, state);
     if (!check.ok) continue;
     scored.push({ tree, crossings: check.crossingCount });
@@ -204,6 +223,51 @@ function scoreCandidates(
   );
 }
 
+function tryPlaceTree(
+  tree: CandidateTree,
+  nextIndex: number,
+  groups: readonly OriginGroup[],
+  candidatesByOrigin: ReadonlyMap<string, readonly CandidateTree[]>,
+  placed: IncrementalPlaced,
+  state: SearchState,
+): boolean {
+  const addedCrossings = state.allowCrossings
+    ? validateIncrementalOriginCrossings({
+        candOccs: tree.occurrences,
+        candOriginKey: tree.originKey,
+        candVertices: tree.vertices,
+        placedOccs: placed.occs,
+        placedVertices: placed.vertices,
+        placedCrossings: placed.crossings,
+        obstacles: state.obstacles,
+        budget: state.validationBudget,
+      })
+    : [];
+  if (state.validationBudget.hit) {
+    recordBudgetHit(
+      state,
+      "validation-operations",
+      state.validationBudget.limit,
+    );
+    return false;
+  }
+  if (!addedCrossings) return false;
+  const rLen = placed.routes.length;
+  const oLen = placed.occs.length;
+  const cLen = placed.crossings.length;
+  placed.routes.push(...tree.routes);
+  placed.occs.push(...tree.occurrences);
+  placed.vertices.set(tree.originKey, tree.vertices);
+  placed.crossings.push(...addedCrossings);
+  if (backtrackOrigins(nextIndex, groups, candidatesByOrigin, placed, state))
+    return true;
+  placed.routes.length = rLen;
+  placed.occs.length = oLen;
+  placed.vertices.delete(tree.originKey);
+  placed.crossings.length = cLen;
+  return false;
+}
+
 function backtrackOrigins(
   index: number,
   groups: readonly OriginGroup[],
@@ -212,11 +276,16 @@ function backtrackOrigins(
   state: SearchState,
 ): boolean {
   if (index >= groups.length) return true;
-  if (
-    state.candidatesExplored >= state.searchBudget ||
-    state.validationBudget.hit
-  ) {
-    state.searchLimitHit = true;
+  if (state.validationBudget.hit) {
+    recordBudgetHit(
+      state,
+      "validation-operations",
+      state.validationBudget.limit,
+    );
+    return false;
+  }
+  if (state.candidatesExplored >= state.searchBudget) {
+    recordBudgetHit(state, "search-assignments", state.searchBudget);
     return false;
   }
   const group = groups[index];
@@ -226,46 +295,18 @@ function backtrackOrigins(
     placed.occs,
     state,
   );
-  if (state.searchLimitHit) return false;
+  if (state.exhaustedBudget) return false;
   if (!scored.length) state.blockedGroup = group;
   for (const { tree } of scored) {
     if (++state.candidatesExplored > state.searchBudget) {
-      state.searchLimitHit = true;
+      recordBudgetHit(state, "search-assignments", state.searchBudget);
       return false;
     }
-    const addedCrossings = state.allowCrossings
-      ? validateIncrementalOriginCrossings({
-          candOccs: tree.occurrences,
-          candOriginKey: tree.originKey,
-          candVertices: tree.vertices,
-          placedOccs: placed.occs,
-          placedVertices: placed.vertices,
-          placedCrossings: placed.crossings,
-          obstacles: state.obstacles,
-          budget: state.validationBudget,
-        })
-      : [];
-    if (state.validationBudget.hit) {
-      state.searchLimitHit = true;
-      return false;
-    }
-    if (addedCrossings) {
-      const rLen = placed.routes.length;
-      const oLen = placed.occs.length;
-      const cLen = placed.crossings.length;
-      placed.routes.push(...tree.routes);
-      placed.occs.push(...tree.occurrences);
-      placed.vertices.set(tree.originKey, tree.vertices);
-      placed.crossings.push(...addedCrossings);
-      if (
-        backtrackOrigins(index + 1, groups, candidatesByOrigin, placed, state)
-      )
-        return true;
-      placed.routes.length = rLen;
-      placed.occs.length = oLen;
-      placed.vertices.delete(tree.originKey);
-      placed.crossings.length = cLen;
-    }
+    if (
+      tryPlaceTree(tree, index + 1, groups, candidatesByOrigin, placed, state)
+    )
+      return true;
+    if (state.exhaustedBudget) return false;
     state.backtracks++;
   }
   if (!state.blockedGroup) state.blockedGroup = group;
@@ -301,13 +342,14 @@ function buildCapacityFailure(
   const blockingObstacles = [
     ...new Set<AttachmentObstacleKind>(input.obstacles.map((o) => o.kind)),
   ].sort();
-  const stage = state.searchLimitHit ? "search-limit" : "body";
+  const exhausted = state.exhaustedBudget;
+  const stage = exhausted ? "search-limit" : "body";
   const label = first
     ? `terminal ${first.terminal.terminalKey} → ${first.functionKey} end ${first.endIndex + 1}`
     : "contact attachments";
   const flow = input.vertical ? "TTB" : "LTR";
-  const reason = state.searchLimitHit
-    ? `${input.designation}: contact attachment search budget (${state.searchBudget}) exhausted for ${label} (${flow} ${band.name}).`
+  const reason = exhausted
+    ? `${input.designation}: contact attachment ${BUDGET_LABELS[exhausted.kind]} budget (${exhausted.limit}) exhausted for ${label} (${flow} ${band.name}).`
     : `${input.designation}: no clear contact attachment track for ${label} (${flow} ${band.name}, ${requiredTracks} tracks needed, ${band.capacity} available, ${band.availableSpanMm} mm available vs ${requiredSpanMm} mm required).`;
   return {
     stage,
@@ -325,8 +367,46 @@ function buildCapacityFailure(
     availableTracks: band.capacity,
     requiredTracks,
     blockingObstacles,
+    ...(exhausted ? { exhaustedBudget: exhausted } : {}),
     reason,
   };
+}
+
+function buildAttachmentTrees(
+  routes: readonly PlannedDemandRoute[],
+): AttachmentTree[] {
+  const byOrigin = new Map<string, PlannedDemandRoute[]>();
+  for (const route of routes) {
+    const list = byOrigin.get(route.demand.originKey) ?? [];
+    list.push(route);
+    byOrigin.set(route.demand.originKey, list);
+  }
+  const trees: AttachmentTree[] = [];
+  for (const [originKey, list] of byOrigin) {
+    const first = list[0];
+    if (!first) continue;
+    const segKeys = new Set<string>();
+    const segments: AttachmentSegment[] = [];
+    for (const route of list)
+      for (const seg of polylineSegments(route.points)) {
+        const key = `${seg[0].x},${seg[0].y}->${seg[1].x},${seg[1].y}`;
+        if (segKeys.has(key)) continue;
+        segKeys.add(key);
+        segments.push(seg);
+      }
+    trees.push({
+      originKey,
+      pinId: first.demand.pinId,
+      terminal: first.demand.terminal,
+      terminalKey: first.demand.terminalKey,
+      netId: first.demand.netId,
+      origin: first.demand.origin,
+      originSide: first.demand.originSide,
+      demandIds: list.map((r) => r.demand.id),
+      segments,
+    });
+  }
+  return trees;
 }
 
 function finalizePlan(
@@ -335,6 +415,7 @@ function finalizePlan(
   routes: readonly PlannedDemandRoute[],
   bounds: AttachmentBox,
   metrics: NodeAttachmentPlan["metrics"],
+  validationBudget?: ValidationBudgetCounter,
 ): NodeAttachmentPlan | undefined {
   const orderedRoutes = [...routes].sort(
     (a, b) => a.demand.paintOrder - b.demand.paintOrder,
@@ -346,6 +427,7 @@ function finalizePlan(
     bounds,
     vertical: input.vertical,
     legacyMode: variant === "legacy",
+    ...(validationBudget ? { budget: validationBudget } : {}),
   });
   if (!check.ok) return undefined;
   const trees = buildAttachmentTrees(orderedRoutes);
@@ -359,7 +441,9 @@ function finalizePlan(
     trees,
     crossings: check.crossings,
     captionSegments,
-    metrics,
+    metrics: validationBudget
+      ? { ...metrics, validationOps: validationBudget.ops }
+      : metrics,
   };
 }
 
@@ -383,7 +467,6 @@ function runTwoPhaseSearch(
     candidateAttempts,
     candidatesExplored: 0,
     backtracks: 0,
-    searchLimitHit: false,
     ...(emptyGroup ? { blockedGroup: emptyGroup } : {}),
   });
   if (emptyGroup) return { lastState: makeState(true) };
@@ -397,12 +480,25 @@ function runTwoPhaseSearch(
       crossings: [],
     };
     if (backtrackOrigins(0, groups, candidatesByOrigin, placed, state)) {
-      const plan = finalizePlan(input, "routed", placed.routes, bounds, {
-        candidatesExplored: state.candidatesExplored,
-        backtracks: state.backtracks,
-        candidateAttempts,
-        validationOps: state.validationBudget.ops,
-      });
+      const plan = finalizePlan(
+        input,
+        "routed",
+        placed.routes,
+        bounds,
+        {
+          candidatesExplored: state.candidatesExplored,
+          backtracks: state.backtracks,
+          candidateAttempts,
+          validationOps: state.validationBudget.ops,
+        },
+        state.validationBudget,
+      );
+      if (state.validationBudget.hit)
+        recordBudgetHit(
+          state,
+          "validation-operations",
+          state.validationBudget.limit,
+        );
       if (plan) return { plan, lastState: state };
     }
     lastState = state;
@@ -501,6 +597,8 @@ export function assignAttachmentTracks(
     bands,
     bounds,
   );
+  const attemptBudget =
+    input.candidateAttemptBudget ?? ATTACHMENT_DEFAULT_ATTEMPT_BUDGET;
   const { plan, lastState } = runTwoPhaseSearch(
     input,
     groups,
@@ -511,8 +609,8 @@ export function assignAttachmentTracks(
     attempts.total,
   );
   if (plan) return plan;
-  if (attempts.limitHit && !lastState.searchLimitHit)
-    lastState.searchLimitHit = true;
+  if (attempts.limitHit && !lastState.exhaustedBudget)
+    recordBudgetHit(lastState, "candidate-attempts", attemptBudget);
   return {
     kind: "capacity-failure",
     failure: buildCapacityFailure(input, bands, groups, lastState),

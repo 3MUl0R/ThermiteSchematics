@@ -29,7 +29,11 @@ import {
 import { circuitMarkLegendInk, circuitMarkSegments } from "./circuit-mark.js";
 import { ownerExtraSegments, type InkOwner } from "./circuit-owner-ink.js";
 import { TERMINAL_TEXT_SIZE } from "./circuit-text.js";
-import { circuitAttachmentPoints, type CircuitMark } from "./circuit.js";
+import {
+  circuitAttachmentPoints,
+  circuitMotorLeadSegments,
+  type CircuitMark,
+} from "./circuit.js";
 import { PRINTABLE_SYMBOL_POLICY } from "./printable-policy.js";
 
 const MARK_SCALE = 0.666667;
@@ -51,12 +55,15 @@ export interface AttachmentPinLike {
 export interface AttachmentRowLike {
   readonly f: IrFunction;
   readonly mark: CircuitMark;
+  readonly slots?: number;
 }
 
 export interface AttachmentOwnerLike extends InkOwner {
   readonly id: string;
   readonly pins: readonly AttachmentPinLike[];
   readonly rows: readonly AttachmentRowLike[];
+  readonly pitch?: number;
+  readonly verticalScaleX?: number;
 }
 
 export interface TerminalLabelPlacement {
@@ -395,10 +402,60 @@ function rowMarkObstacles(
   return obstacles;
 }
 
+function sourceStubOriginAllowance(
+  node: AttachmentOwnerLike,
+  pin: AttachmentPinLike,
+  tip: AttachmentPoint,
+  center: AttachmentPoint,
+  vertical: boolean,
+  netIdByTerminal?: ReadonlyMap<string, string>,
+): { allowedOriginKey: string; allowedNetId: string } | undefined {
+  // Only allow same-origin contact leads to coincide with a source stub when the stub
+  // stops safely outside the ±4 mm mark landing zone and shares the same physical terminal & net.
+  const distFromCenter = Math.abs(
+    vertical ? tip.y - center.y : tip.x - center.x,
+  );
+  if (distFromCenter < 4 + ATTACHMENT_EFFECTIVE_GAP_MM) return undefined;
+  const terminalKey = attachmentTerminalKey(pin.terminal);
+  return {
+    allowedOriginKey: `${node.id}:${pin.id}:${terminalKey}`,
+    allowedNetId:
+      netIdByTerminal?.get(terminalKey) ?? `unknown-terminal:${terminalKey}`,
+  };
+}
+
+function interfaceRectObstacles(
+  rowIndex: number,
+  rect: { x: number; y: number; width: number; height: number },
+): AttachmentObstacle[] {
+  const corners: readonly AttachmentPoint[] = [
+    { x: rect.x, y: rect.y },
+    { x: rect.x + rect.width, y: rect.y },
+    { x: rect.x + rect.width, y: rect.y + rect.height },
+    { x: rect.x, y: rect.y + rect.height },
+    { x: rect.x, y: rect.y },
+  ];
+  const out: AttachmentObstacle[] = [];
+  for (let i = 1; i < corners.length; i++) {
+    const a = corners[i - 1],
+      b = corners[i];
+    if (!a || !b) continue;
+    out.push({
+      id: `interface-rect:r${rowIndex}:e${i}`,
+      kind: "interface",
+      segment: [a, b],
+      halfStrokeMm: UNSELECTED_ATTACHMENT_STROKE_MM / 2,
+      clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
+    });
+  }
+  return out;
+}
+
 function interfaceObstacles(
   node: AttachmentOwnerLike,
   centers: readonly AttachmentPoint[],
   vertical: boolean,
+  netIdByTerminal?: ReadonlyMap<string, string>,
 ): AttachmentObstacle[] {
   const obstacles: AttachmentObstacle[] = [];
   for (const [rowIndex, row] of node.rows.entries()) {
@@ -412,23 +469,32 @@ function interfaceObstacles(
     );
     const source = row.f.kind === "source";
     for (const [pi, pin] of pins.entries()) {
+      const tip = interfaceLeadTip(
+        row.mark,
+        pin,
+        pins,
+        center.x,
+        center.y,
+        vertical,
+        source,
+      );
+      const allowance = source
+        ? sourceStubOriginAllowance(
+            node,
+            pin,
+            tip,
+            center,
+            vertical,
+            netIdByTerminal,
+          )
+        : undefined;
       obstacles.push({
         id: `interface:r${rowIndex}:p${pi}`,
         kind: "interface",
-        segment: [
-          { x: pin.x, y: pin.y },
-          interfaceLeadTip(
-            row.mark,
-            pin,
-            pins,
-            center.x,
-            center.y,
-            vertical,
-            source,
-          ),
-        ],
+        segment: [{ x: pin.x, y: pin.y }, tip],
         halfStrokeMm: PRINTABLE_SYMBOL_POLICY.conductorStrokeMm / 2,
         clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
+        ...(allowance ?? {}),
       });
     }
     const rect = interfaceOutlineRect(
@@ -439,26 +505,7 @@ function interfaceObstacles(
       vertical,
       source,
     );
-    if (!rect) continue;
-    const corners: readonly AttachmentPoint[] = [
-      { x: rect.x, y: rect.y },
-      { x: rect.x + rect.width, y: rect.y },
-      { x: rect.x + rect.width, y: rect.y + rect.height },
-      { x: rect.x, y: rect.y + rect.height },
-      { x: rect.x, y: rect.y },
-    ];
-    for (let i = 1; i < corners.length; i++) {
-      const a = corners[i - 1],
-        b = corners[i];
-      if (!a || !b) continue;
-      obstacles.push({
-        id: `interface-rect:r${rowIndex}:e${i}`,
-        kind: "interface",
-        segment: [a, b],
-        halfStrokeMm: UNSELECTED_ATTACHMENT_STROKE_MM / 2,
-        clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
-      });
-    }
+    if (rect) obstacles.push(...interfaceRectObstacles(rowIndex, rect));
   }
   return obstacles;
 }
@@ -492,29 +539,42 @@ function nonContactLeadObstacles(
   return obstacles;
 }
 
-function unroutedRowOriginObstacles(
+/** Reserve actual painted terminal leads emitted by motor rows (non-painting one-sided rows never block). */
+function motorLeadObstacles(
   input: AttachmentCollectionInput,
 ): AttachmentObstacle[] {
-  const { node, oneSided } = input;
+  const { node, centers, vertical, oneSided } = input;
   const obstacles: AttachmentObstacle[] = [];
+  const pitch = node.pitch ?? 10;
+  const scaleX = node.verticalScaleX ?? 1;
   for (const [rowIndex, row] of node.rows.entries()) {
-    if (!(oneSided(row.f, row.mark) && row.f.kind !== "bus")) continue;
-    for (const [ti, terminal] of row.f.terminals.entries()) {
+    if (row.mark !== "motor" || !oneSided(row.f, row.mark)) continue;
+    const center = required(centers[rowIndex], "Missing motor obstacle center");
+    const span =
+      (row.slots ?? Math.max(1, row.f.terminals.length)) *
+      pitch *
+      (vertical ? scaleX : 1);
+    const pinCoords: number[] = [];
+    for (const terminal of row.f.terminals) {
       const pin = node.pins.find((p) => sameTerminal(p.terminal, terminal));
-      if (!pin) continue;
+      if (pin) pinCoords.push(vertical ? pin.x : pin.y);
+    }
+    const segs = circuitMotorLeadSegments(
+      node.width,
+      center.x,
+      center.y,
+      span,
+      pinCoords,
+      vertical,
+    );
+    for (const [si, seg] of segs.entries())
       obstacles.push({
-        id: `unrouted-origin:r${rowIndex}:t${ti}`,
+        id: `motor-lead:r${rowIndex}:t${si}`,
         kind: "non-contact-lead",
-        box: {
-          left: pin.x - 0.4,
-          right: pin.x + 0.4,
-          top: pin.y - 0.4,
-          bottom: pin.y + 0.4,
-        },
-        halfStrokeMm: 0,
+        segment: seg,
+        halfStrokeMm: PRINTABLE_SYMBOL_POLICY.conductorStrokeMm / 2,
         clearanceMm: ATTACHMENT_EFFECTIVE_GAP_MM,
       });
-    }
   }
   return obstacles;
 }
@@ -604,9 +664,9 @@ export function collectAttachmentObstacles(
         ? { includeBothNorthBaselines: input.includeBothNorthBaselines }
         : {}),
     }),
-    ...interfaceObstacles(node, centers, vertical),
+    ...interfaceObstacles(node, centers, vertical, input.netIdByTerminal),
     ...nonContactLeadObstacles(node, resolvedDemands),
-    ...unroutedRowOriginObstacles(input),
+    ...motorLeadObstacles(input),
     ...ownerMiscObstacles(input),
   ];
   for (const [rowIndex, row] of node.rows.entries()) {

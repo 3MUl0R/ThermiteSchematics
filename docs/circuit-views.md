@@ -309,9 +309,12 @@ width. A required caption that cannot fit produces `R006`.
 Circuit contact-owner attachments route per physical terminal appearance before
 ELK on fixed terminal coordinates and authored labels. All two-ended attachments
 on a contact owner (including co-owned coils and other functions sharing the
-owner or a physical terminal) are planned and validated together; sharing a
-physical origin with an unrouted interface, winding or motor attachment fails
-closed with `R006`. Each distinct terminal origin gets reserved orthogonal
+owner or a physical terminal) are planned and validated together. Only rows that
+actually paint conflicting attachment or conductor ink at the shared physical
+origin (such as overlapping motor or winding leads) reserve a blocking obstacle
+and fail closed with `R006`; non-painting rows (such as generic input channels
+and interface marks) and same-origin, same-net source stubs that clear the mark
+landing zone do not block. Each distinct terminal origin gets reserved orthogonal
 tracks (face bands, row-gap channels and outer cross-side margins at 0.90 mm
 nominal track pitch) whose swept mitered stroke polygons
 (`stroke-linecap="butt"`, `stroke-linejoin="miter"`) keep at least 0.30 mm
@@ -322,11 +325,13 @@ Shared physical commons keep continuous unnotched trunks; necessary
 perpendicular crossings between distinct origins paint local butt-ended white
 knockouts only at the crossing's last paint occurrence, never full-route halos.
 Search uses deterministic candidate-attempt, partial-assignment and validation
-budgets. If an owner's body cannot hold its tracks, the renderer tries up to
-three minimal transverse non-pin-moving margin increments before ELK and
-otherwise fails closed with contextual `R006` carrying
-`details.attachmentCapacity` (stage, available vs required tracks/span and
-blocking obstacle classes).
+budgets, and `search-limit` diagnostics name the budget actually exhausted
+(`details.attachmentCapacity.exhaustedBudget`) with its configured limit. If an
+owner's body cannot hold its tracks, the renderer tries up to three minimal
+transverse non-pin-moving margin increments before ELK and otherwise fails
+closed with contextual `R006` carrying `details.attachmentCapacity` (stage,
+available vs required tracks/span, blocking obstacle classes and any exhausted
+budget).
 
 ### Oversized group parts
 
